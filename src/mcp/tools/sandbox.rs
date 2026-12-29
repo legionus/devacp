@@ -287,7 +287,7 @@ fn format_stream_preview(spec: StreamPreviewSpec<'_>) -> String {
     out
 }
 
-fn format_sandbox_job_snapshot(
+pub(super) fn format_sandbox_job_snapshot(
     job_id: &str,
     snap: crate::sandbox::jobs::JobSnapshot,
     is_job_status_poll: bool,

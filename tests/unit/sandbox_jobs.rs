@@ -412,3 +412,88 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
     registry.abort_all().await;
     session.lock().await.shutdown().await;
 }
+
+#[test]
+fn compact_stream_for_memory_bounds_lines_and_reports_long_lines() {
+    let small = "alpha\nbeta\n";
+    let (compacted_small, long_small) = compact_stream_for_memory(small);
+    assert_eq!(compacted_small, "alpha\nbeta");
+    assert!(!long_small);
+
+    let mut many = String::new();
+    for i in 0..250 {
+        if i == 5 {
+            many.push_str(&"L".repeat(INLINE_MAX_LINE_BYTES + 120));
+            many.push('\n');
+        } else {
+            many.push_str(&format!("line-{i}\n"));
+        }
+    }
+    let (compacted, had_long) = compact_stream_for_memory(&many);
+    assert!(had_long);
+    let lines: Vec<&str> = compacted.lines().collect();
+    assert_eq!(lines.len(), INLINE_HEAD_LINES + INLINE_TAIL_LINES);
+    assert_eq!(lines[0], "line-0");
+    assert!(lines[5].contains("... [line truncated:"));
+    assert_eq!(lines.last().copied(), Some("line-249"));
+    assert!(compacted.len() < many.len());
+}
+
+#[tokio::test]
+async fn list_summaries_orders_running_then_recent_finished_with_exit_codes() {
+    let (_tmp, repo) = init_repo();
+    let session = local_env(&repo);
+    let registry = Arc::new(SandboxJobRegistry::new());
+
+    let id1 = registry
+        .spawn(
+            Arc::clone(&session),
+            vec!["sh".into(), "-c".into(), "exit 0".into()],
+            None,
+            Duration::from_secs(5),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    wait_finished(&registry, &id1).await;
+
+    let id2 = registry
+        .spawn(
+            Arc::clone(&session),
+            vec!["sh".into(), "-c".into(), "exit 7".into()],
+            None,
+            Duration::from_secs(5),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+    wait_finished(&registry, &id2).await;
+
+    let id_run = registry
+        .spawn(
+            Arc::clone(&session),
+            vec!["sh".into(), "-c".into(), "sleep 5".into()],
+            None,
+            Duration::from_secs(10),
+            64 * 1024,
+        )
+        .await
+        .unwrap();
+
+    let summaries = registry.list_summaries().await;
+    assert_eq!(summaries.len(), 3);
+    assert_eq!(summaries[0].0, id_run);
+    assert_eq!(summaries[0].1.state, SandboxJobState::Running);
+    assert_eq!(summaries[0].1.exit_code, None);
+
+    assert_eq!(summaries[1].0, id2);
+    assert_eq!(summaries[1].1.state, SandboxJobState::Finished);
+    assert_eq!(summaries[1].1.exit_code, Some(7));
+
+    assert_eq!(summaries[2].0, id1);
+    assert_eq!(summaries[2].1.state, SandboxJobState::Finished);
+    assert_eq!(summaries[2].1.exit_code, Some(0));
+
+    registry.abort_all().await;
+    session.lock().await.shutdown().await;
+}

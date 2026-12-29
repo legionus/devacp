@@ -2471,3 +2471,101 @@ fn repo_search_enforces_output_byte_cap_on_single_large_file() {
         out.len()
     );
 }
+
+#[test]
+fn format_sandbox_job_snapshot_preserves_persisted_counts_and_bounds_fallback() {
+    use crate::sandbox::ExecOutput;
+    use crate::sandbox::SandboxExecUser;
+    use crate::sandbox::jobs::{
+        INLINE_HEAD_LINES, INLINE_MAX_LINE_BYTES, INLINE_TAIL_LINES, JobSnapshot,
+        MAX_INLINE_OUTPUT_BYTES, SandboxJobOutcome, SandboxJobState, SavedJobOutputMeta,
+        compact_stream_for_memory,
+    };
+
+    // 1. Pre-compacted persisted output preserves exact omitted line count and does
+    // not double-truncate long lines.
+    let mut raw_stdout = String::new();
+    for i in 0..250 {
+        use std::fmt::Write as _;
+        if i == 1 {
+            let _ = writeln!(raw_stdout, "{}", "Z".repeat(INLINE_MAX_LINE_BYTES + 50));
+        } else {
+            let _ = writeln!(raw_stdout, "row-{i}");
+        }
+    }
+    let (compacted_out, had_long) = compact_stream_for_memory(&raw_stdout);
+    assert!(had_long);
+    let snap_saved = JobSnapshot {
+        state: SandboxJobState::Finished,
+        elapsed: Duration::from_secs(1),
+        run_as: SandboxExecUser::User,
+        argv: vec!["build".into()],
+        outcome: Some(SandboxJobOutcome::Output {
+            output: ExecOutput {
+                stdout: compacted_out,
+                stderr: String::new(),
+                exit_code: Some(0),
+                timed_out: false,
+                truncated: false,
+            },
+            saved: Some(SavedJobOutputMeta {
+                output_id: "out-123".into(),
+                stdout_bytes: raw_stdout.len(),
+                stderr_bytes: 0,
+                stdout_lines: 250,
+                stderr_lines: 0,
+                stdout_had_long_lines: had_long,
+                stderr_had_long_lines: false,
+            }),
+        }),
+    };
+    let formatted_saved = sandbox::format_sandbox_job_snapshot("job-1", snap_saved, true);
+    let expected_omitted = 250 - (INLINE_HEAD_LINES + INLINE_TAIL_LINES);
+    assert!(
+        formatted_saved
+            .text
+            .contains(&format!("omitted={expected_omitted}")),
+        "text: {}",
+        formatted_saved.text
+    );
+    assert!(formatted_saved.text.contains("output_id=out-123"));
+    assert_eq!(
+        formatted_saved.text.matches("[line truncated:").count(),
+        1,
+        "long line must not be truncated twice: {}",
+        formatted_saved.text
+    );
+
+    // 2. Non-persisted fallback (saved == None) bounds large output instead of
+    // dumping raw multi-KiB text inline.
+    let mut big_fallback = String::new();
+    let pad = "M".repeat(300);
+    for i in 0..200 {
+        use std::fmt::Write as _;
+        let _ = writeln!(big_fallback, "fb-{i:03} {pad}");
+    }
+    let snap_fallback = JobSnapshot {
+        state: SandboxJobState::Finished,
+        elapsed: Duration::from_secs(2),
+        run_as: SandboxExecUser::User,
+        argv: vec!["dump".into()],
+        outcome: Some(SandboxJobOutcome::Output {
+            output: ExecOutput {
+                stdout: big_fallback.clone(),
+                stderr: String::new(),
+                exit_code: Some(0),
+                timed_out: false,
+                truncated: false,
+            },
+            saved: None,
+        }),
+    };
+    let formatted_fb = sandbox::format_sandbox_job_snapshot("job-2", snap_fallback, true);
+    assert!(
+        formatted_fb.text.len() <= MAX_INLINE_OUTPUT_BYTES + 512,
+        "fallback len {} exceeded cap",
+        formatted_fb.text.len()
+    );
+    assert!(formatted_fb.text.contains("[truncated:"));
+    assert!(!formatted_fb.text.contains("fb-100 "));
+}
