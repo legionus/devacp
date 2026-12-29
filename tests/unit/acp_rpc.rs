@@ -528,3 +528,140 @@ async fn rpc_treats_null_error_as_ok_and_rejects_duplicate_inflight_id() {
     assert_eq!(lines[1]["id"], 7);
     assert_eq!(lines[1]["result"], json!({"ans": "original"}));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rpc_caps_concurrent_incoming_requests_and_recovers_after_reply() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("cap-replies.jsonl");
+    let extra = 2usize;
+    let total_initial = MAX_ACTIVE_INCOMING_REQUESTS + extra;
+    let script = format!(
+        concat!(
+            "i=1\n",
+            "while [ \"$i\" -le {total_initial} ]; do\n",
+            "  printf '{{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"ask/req\",\"params\":{{}}}}\\n' \"$i\"\n",
+            "  i=$((i + 1))\n",
+            "done\n",
+            "while IFS= read -r rep; do\n",
+            "  printf '%s\\n' \"$rep\" >> '{log}'\n",
+            "  if printf '%s' \"$rep\" | grep -q '\"id\":1,'; then\n",
+            "    printf '{{\"jsonrpc\":\"2.0\",\"id\":999,\"method\":\"ask/after\",\"params\":{{}}}}\\n'\n",
+            "  fi\n",
+            "done\n",
+        ),
+        total_initial = total_initial,
+        log = log.display(),
+    );
+    let spec = mock_spec(tmp.path(), "rpc-cap-incoming.sh", &script);
+    let (transport, mut rx) = JsonRpcTransport::spawn_spec(&spec).unwrap();
+
+    let mut received_ids = Vec::new();
+    for _ in 0..MAX_ACTIVE_INCOMING_REQUESTS {
+        match tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            TransportEvent::Incoming(IncomingRpc::Request { id, .. }) => {
+                received_ids.push(id);
+            }
+            other => panic!("expected incoming request, got {other:?}"),
+        }
+    }
+    assert_eq!(received_ids.len(), MAX_ACTIVE_INCOMING_REQUESTS);
+    assert_eq!(
+        transport.active_incoming_len(),
+        MAX_ACTIVE_INCOMING_REQUESTS
+    );
+
+    // Wait for the excess requests to receive immediate -32000 error responses.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(content) = std::fs::read_to_string(&log)
+            && content.lines().count() >= extra
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    let initial_replies: Vec<Value> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(initial_replies.len(), extra);
+    for reply in &initial_replies {
+        assert_eq!(reply["error"]["code"], -32000);
+        let msg = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains("Too many concurrent incoming requests"),
+            "got: {msg}"
+        );
+    }
+
+    // Freeing one slot allows a subsequent request (id 999) to be accepted.
+    assert!(transport.send_result(json!(1), json!({"ok": true})));
+    assert_eq!(
+        transport.active_incoming_len(),
+        MAX_ACTIVE_INCOMING_REQUESTS - 1
+    );
+
+    match tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        TransportEvent::Incoming(IncomingRpc::Request { id, method, .. }) => {
+            assert_eq!(id, json!(999));
+            assert_eq!(method, "ask/after");
+        }
+        other => panic!("expected follow-up request 999, got {other:?}"),
+    }
+
+    transport.shutdown().await;
+}
+
+#[tokio::test]
+async fn rpc_delivers_closed_event_when_event_channel_is_full() {
+    let (tx, mut rx) = mpsc::channel::<TransportEvent>(EVENT_CHANNEL_CAPACITY);
+    for i in 0..EVENT_CHANNEL_CAPACITY {
+        tx.try_send(TransportEvent::StderrLine(format!("fill-{i}")))
+            .unwrap();
+    }
+    assert!(matches!(
+        tx.try_send(TransportEvent::StderrLine("overflow".into())),
+        Err(mpsc::error::TrySendError::Full(_))
+    ));
+
+    let pending: PendingMap = Arc::new(std::sync::Mutex::new(PendingState {
+        closed: false,
+        map: HashMap::new(),
+    }));
+    let active_incoming = Arc::new(std::sync::Mutex::new(HashSet::new()));
+    close_transport(&pending, &active_incoming, &tx, Some("boom".to_string()));
+    drop(tx);
+
+    let mut saw_closed = false;
+    let mut drained_lines = 0usize;
+    while let Some(ev) = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+    {
+        match ev {
+            TransportEvent::StderrLine(_) => drained_lines += 1,
+            TransportEvent::Closed { reason } => {
+                assert_eq!(reason.as_deref(), Some("boom"));
+                saw_closed = true;
+                break;
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+    assert_eq!(drained_lines, EVENT_CHANNEL_CAPACITY);
+    assert!(
+        saw_closed,
+        "TransportEvent::Closed must be delivered after backpressure drains"
+    );
+}
