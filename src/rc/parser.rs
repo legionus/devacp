@@ -7,7 +7,9 @@ use crate::keybindings::{KeyChord, parse_context_list};
 use crate::mcp::gate::validate_sandbox_allow_commands;
 use crate::rc::blocks::ActiveBlock;
 use crate::rc::commands::{DEFAULT_DESCRIPTION, parse_command_seq};
-use crate::rc::lexer::{Token, TokenKind, join_continuation_lines, tokenize_line};
+use crate::rc::lexer::{
+    Token, TokenKind, collect_word_list_tokens, join_continuation_lines, tokenize_line,
+};
 use crate::rc::options::{reset_option, set_bool_shorthand, set_option, unset_option};
 use crate::refs::{RefRepoConfig, validate_ref_name};
 use crate::theme::ThemeColor;
@@ -248,10 +250,7 @@ fn eval_statement(
                     loc()
                 ));
             }
-            let mut prefix = Vec::with_capacity(args.len());
-            for tok in args {
-                prefix.push(expect_word(tok, source_name, line_no, "command token")?);
-            }
+            let prefix = collect_word_list_tokens(args, source_name, line_no, "command token")?;
             validate_sandbox_allow_commands(std::slice::from_ref(&prefix), "sandbox-allow")
                 .map_err(|e| anyhow!("{}: {e}", loc()))?;
             if !cfg.sandbox_allow_commands.contains(&prefix) {
@@ -338,8 +337,7 @@ fn eval_source(
     include_stack: &mut Vec<PathBuf>,
 ) -> Result<()> {
     let resolved = resolve_relative_path(Path::new(raw_path), base_dir);
-    let resolved_str = resolved.to_string_lossy();
-    let has_glob = resolved_str.contains(['*', '?', '[']);
+    let has_glob = raw_path.contains(['*', '?', '[']);
     if !has_glob {
         return eval_rc_file(cfg, &resolved, include_stack);
     }

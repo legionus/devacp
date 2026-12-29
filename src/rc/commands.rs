@@ -723,13 +723,22 @@ pub(crate) fn parse_command_seq(
     };
 
     for tok in tokens {
-        match tok.kind {
-            TokenKind::Semicolon => flush(&mut segment, &mut calls)?,
-            other => {
-                if let Some(arg) = other.into_arg() {
-                    segment.push((arg, tok.span.col));
-                }
+        let text = match tok.kind {
+            TokenKind::Semicolon => {
+                flush(&mut segment, &mut calls)?;
+                continue;
             }
+            TokenKind::Word(s) | TokenKind::Quoted(s) => s,
+            TokenKind::Equals => "=".to_string(),
+            TokenKind::LBrace => "{".to_string(),
+            TokenKind::RBrace => "}".to_string(),
+        };
+        if tok.adjacent
+            && let Some((last, _)) = segment.last_mut()
+        {
+            last.push_str(&text);
+        } else {
+            segment.push((text, tok.span.col));
         }
     }
     flush(&mut segment, &mut calls)?;
@@ -816,8 +825,10 @@ pub(crate) fn parse_command_line(raw: &str, commands: &CommandTable) -> Result<C
         && rest.starts_with("remove "));
 
     if is_rc_directive {
+        let has_equals = crate::rc::lexer::tokenize_line(rest, "<command>", 1, true)
+            .is_ok_and(|toks| toks.iter().any(|t| t.kind == TokenKind::Equals));
         if head == "set"
-            && !rest.contains('=')
+            && !has_equals
             && let Ok(words) = crate::rc::lexer::split_words(rest)
             && let [key, val] = words.as_slice()
         {

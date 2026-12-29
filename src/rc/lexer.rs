@@ -41,10 +41,68 @@ impl TokenKind {
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
+    /// `true` when this token immediately followed the previous token with no
+    /// intervening whitespace.
+    pub adjacent: bool,
+}
+
+fn line_ends_in_comment(prefix: &str, line: &str) -> bool {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escape = false;
+    let mut at_token_start = true;
+    for ch in prefix.chars().chain(line.chars()) {
+        if escape {
+            escape = false;
+            at_token_start = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            at_token_start = false;
+            continue;
+        }
+        if in_double {
+            match ch {
+                '"' => in_double = false,
+                '\\' => escape = true,
+                _ => {}
+            }
+            at_token_start = false;
+            continue;
+        }
+        if at_token_start && ch == '#' {
+            return true;
+        }
+        match ch {
+            '\\' => {
+                escape = true;
+                at_token_start = false;
+            }
+            '\'' => {
+                in_single = true;
+                at_token_start = false;
+            }
+            '"' => {
+                in_double = true;
+                at_token_start = false;
+            }
+            c if c.is_whitespace() || matches!(c, '=' | ';' | '{' | '}') => {
+                at_token_start = true;
+            }
+            _ => {
+                at_token_start = false;
+            }
+        }
+    }
+    false
 }
 
 /// Join physical lines ending with an unescaped trailing `\` into logical lines,
 /// preserving the 1-based starting line number of each logical line.
+/// Comments ending with `\` are not continued onto the following line.
 pub fn join_continuation_lines(raw: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut buf = String::new();
@@ -58,10 +116,11 @@ pub fn join_continuation_lines(raw: &str) -> Vec<(usize, String)> {
         }
 
         let trailing_backslashes = line.chars().rev().take_while(|&c| c == '\\').count();
-        if trailing_backslashes % 2 == 1 {
-            if let Some(prefix) = line.strip_suffix('\\') {
-                buf.push_str(prefix);
-            }
+        if trailing_backslashes % 2 == 1
+            && !line_ends_in_comment(&buf, line)
+            && let Some(prefix) = line.strip_suffix('\\')
+        {
+            buf.push_str(prefix);
             continue;
         }
 
@@ -112,6 +171,9 @@ fn scan_word_token(
             if split_operators && ch == '#' && !has_token {
                 *idx = chars.len();
                 return Ok(None);
+            }
+            if ch.is_whitespace() && has_token {
+                break;
             }
         }
 
@@ -228,15 +290,19 @@ pub fn tokenize_line(
     let mut idx = 0;
     let mut col = 1;
     let mut tokens = Vec::new();
+    let mut has_prev_token = false;
+    let mut saw_ws = false;
 
     while idx < chars.len() {
         while chars.get(idx).is_some_and(|c| c.is_whitespace()) {
             idx += 1;
             col += 1;
+            saw_ws = true;
         }
         let Some(&ch) = chars.get(idx) else {
             break;
         };
+        let adjacent = has_prev_token && !saw_ws;
         if split_operators {
             match ch {
                 '#' => break,
@@ -244,36 +310,48 @@ pub fn tokenize_line(
                     tokens.push(Token {
                         kind: TokenKind::Equals,
                         span: Span { line: line_no, col },
+                        adjacent,
                     });
                     idx += 1;
                     col += 1;
+                    has_prev_token = true;
+                    saw_ws = false;
                     continue;
                 }
                 ';' => {
                     tokens.push(Token {
                         kind: TokenKind::Semicolon,
                         span: Span { line: line_no, col },
+                        adjacent,
                     });
                     idx += 1;
                     col += 1;
+                    has_prev_token = true;
+                    saw_ws = false;
                     continue;
                 }
                 '{' => {
                     tokens.push(Token {
                         kind: TokenKind::LBrace,
                         span: Span { line: line_no, col },
+                        adjacent,
                     });
                     idx += 1;
                     col += 1;
+                    has_prev_token = true;
+                    saw_ws = false;
                     continue;
                 }
                 '}' => {
                     tokens.push(Token {
                         kind: TokenKind::RBrace,
                         span: Span { line: line_no, col },
+                        adjacent,
                     });
                     idx += 1;
                     col += 1;
+                    has_prev_token = true;
+                    saw_ws = false;
                     continue;
                 }
                 _ => {}
@@ -293,11 +371,57 @@ pub fn tokenize_line(
                     line: line_no,
                     col: start_col,
                 },
+                adjacent,
             });
+            has_prev_token = true;
+            saw_ws = false;
         }
     }
 
     Ok(tokens)
+}
+
+/// Collect a sequence of argument tokens into words, rejoining adjacent
+/// `Word`/`Quoted`/`Equals` tokens so unquoted `--flag=value` stays intact.
+pub(crate) fn collect_word_list_tokens(
+    tokens: &[Token],
+    source_name: &str,
+    line_no: usize,
+    label: &str,
+) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::with_capacity(tokens.len());
+    for tok in tokens {
+        match &tok.kind {
+            TokenKind::Word(s) | TokenKind::Quoted(s) => {
+                if tok.adjacent
+                    && let Some(last) = out.last_mut()
+                {
+                    last.push_str(s);
+                } else {
+                    out.push(s.clone());
+                }
+            }
+            TokenKind::Equals => {
+                if tok.adjacent
+                    && let Some(last) = out.last_mut()
+                {
+                    last.push('=');
+                } else {
+                    return Err(anyhow!(
+                        "{source_name}:{line_no}:{}: expected {label}, found unexpected '='",
+                        tok.span.col
+                    ));
+                }
+            }
+            TokenKind::Semicolon | TokenKind::LBrace | TokenKind::RBrace => {
+                return Err(anyhow!(
+                    "{source_name}:{line_no}:{}: expected {label}, found operator",
+                    tok.span.col
+                ));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Split a shell-like command string into words while preserving `#`, `=`, and

@@ -7,7 +7,7 @@ use crate::config::{
     AgentDirMount, AgentPreset, AgentRuntime, AppConfig, MessageFormat, ProjectConfig,
 };
 use crate::mcp::gate::validate_sandbox_allow_commands;
-use crate::rc::lexer::{Token, TokenKind};
+use crate::rc::lexer::{Token, TokenKind, collect_word_list_tokens};
 use crate::rc::options::{
     parse_bool, parse_mcp_access, parse_opt_path, parse_opt_string, parse_u64,
 };
@@ -291,19 +291,14 @@ fn parse_word_list(
     let Some((first, rest)) = args.split_first() else {
         return Err(anyhow!("usage: {key} <arg> [arg ...]"));
     };
-    let slice = if first.kind == TokenKind::Equals {
-        if rest.len() != 1 {
+    if first.kind == TokenKind::Equals {
+        let out = collect_word_list_tokens(rest, source_name, line_no, key)?;
+        if out.len() != 1 {
             return Err(anyhow!("usage: {key} = <arg>"));
         }
-        rest
-    } else {
-        args
-    };
-    let mut out = Vec::with_capacity(slice.len());
-    for tok in slice {
-        out.push(expect_word(tok, source_name, line_no, key)?);
+        return Ok(out);
     }
-    Ok(out)
+    collect_word_list_tokens(args, source_name, line_no, key)
 }
 
 fn parse_env_entry(
