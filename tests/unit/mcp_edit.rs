@@ -2271,3 +2271,102 @@ async fn cap_std_delete_move_block_toctou_symlinks_and_write_preserves_mode() {
         0o755
     );
 }
+
+#[test]
+fn prepare_and_apply_detect_concurrent_lost_updates() {
+    let (_dir, repo) = init_git_dir();
+
+    // 1. op="edit": external modification before apply.
+    let target = repo.root.join("src/lost_edit.txt");
+    std::fs::write(&target, "alpha\nbeta\n").unwrap();
+    let prepared_edit = prepare_repo_edit(
+        &repo,
+        serde_json::from_value(json!({
+            "op": "edit",
+            "path": "src/lost_edit.txt",
+            "old_text": "beta",
+            "new_text": "gamma"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&target, "alpha\nexternal\n").unwrap();
+    let err = apply_prepared_ops_blocking(&repo, prepared_edit.ops, None).unwrap_err();
+    assert!(
+        err.to_string().contains("changed on disk"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "alpha\nexternal\n"
+    );
+
+    // 2. op="edit": external deletion before apply.
+    let del_target = repo.root.join("src/lost_del.txt");
+    std::fs::write(&del_target, "one\ntwo\n").unwrap();
+    let prepared_del = prepare_repo_edit(
+        &repo,
+        serde_json::from_value(json!({
+            "op": "edit",
+            "path": "src/lost_del.txt",
+            "old_text": "two",
+            "new_text": "three"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::remove_file(&del_target).unwrap();
+    let err = apply_prepared_ops_blocking(&repo, prepared_del.ops, None).unwrap_err();
+    assert!(
+        err.to_string().contains("was removed"),
+        "unexpected error: {err}"
+    );
+    assert!(!del_target.exists());
+
+    // 3. op="write" (create): external creation before apply.
+    let create_target = repo.root.join("src/lost_create.txt");
+    let prepared_create = prepare_repo_edit(
+        &repo,
+        serde_json::from_value(json!({
+            "op": "write",
+            "path": "src/lost_create.txt",
+            "content": "agent content\n"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&create_target, "user content\n").unwrap();
+    let err = apply_prepared_ops_blocking(&repo, prepared_create.ops, None).unwrap_err();
+    assert!(
+        err.to_string().contains("created concurrently"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&create_target).unwrap(),
+        "user content\n"
+    );
+
+    // 4. op="write" (overwrite): external modification before apply.
+    let overwrite_target = repo.root.join("src/lost_overwrite.txt");
+    std::fs::write(&overwrite_target, "v1\n").unwrap();
+    let prepared_overwrite = prepare_repo_edit(
+        &repo,
+        serde_json::from_value(json!({
+            "op": "write",
+            "path": "src/lost_overwrite.txt",
+            "content": "agent v2\n"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(&overwrite_target, "user v2\n").unwrap();
+    let err = apply_prepared_ops_blocking(&repo, prepared_overwrite.ops, None).unwrap_err();
+    assert!(
+        err.to_string().contains("changed on disk"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&overwrite_target).unwrap(),
+        "user v2\n"
+    );
+}
