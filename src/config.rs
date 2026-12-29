@@ -596,36 +596,6 @@ impl McpAccessMode {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum McpIsolateMode {
-    Off,
-    #[default]
-    Auto,
-    Podman,
-}
-
-impl McpIsolateMode {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Auto => "auto",
-            Self::Podman => "podman",
-        }
-    }
-
-    pub(crate) fn parse_str(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "off" | "none" | "false" => Ok(Self::Off),
-            "auto" => Ok(Self::Auto),
-            "podman" => Ok(Self::Podman),
-            other => Err(anyhow!(
-                "Invalid value '{other}' for option 'mcp_isolate': expected 'off', 'auto', or 'podman'"
-            )),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct McpConfig {
     #[serde(default = "default_true")]
@@ -638,8 +608,6 @@ pub(crate) struct McpConfig {
     pub bind: String,
     #[serde(default)]
     pub advertise_url: Option<String>,
-    #[serde(default)]
-    pub isolate: McpIsolateMode,
     #[serde(default)]
     pub isolate_image: Option<String>,
     #[serde(default = "default_max_search_matches")]
@@ -730,7 +698,6 @@ impl Default for McpConfig {
             access: McpAccessMode::ReadOnly,
             bind: default_mcp_bind(),
             advertise_url: None,
-            isolate: McpIsolateMode::Auto,
             isolate_image: None,
             max_search_matches: default_max_search_matches(),
             max_tree_entries: default_max_tree_entries(),

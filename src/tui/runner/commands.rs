@@ -1560,7 +1560,6 @@ fn is_startup_only_option(name: &str) -> bool {
             | "mcp_access"
             | "mcp_bind"
             | "mcp_advertise_url"
-            | "mcp_isolate"
             | "mcp_isolate_image"
             | "mcp_max_search_matches"
             | "mcp_max_tree_entries"

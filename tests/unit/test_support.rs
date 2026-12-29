@@ -263,7 +263,6 @@ pub(crate) fn setup_runner_harness() -> (
             access: McpAccessMode::ReadOnly,
             bind: "127.0.0.1:0".into(),
             advertise_url: None,
-            isolate: crate::config::McpIsolateMode::Off,
             isolate_image: None,
             loop_guard: crate::loop_guard::LoopGuardConfig::default(),
         },

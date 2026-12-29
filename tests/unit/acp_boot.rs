@@ -115,7 +115,6 @@ fn build_embedded_mcp_descriptor_and_stderr_context_helpers() {
         Some("opencode"),
         &refs,
         McpAccessMode::Edit,
-        crate::config::McpIsolateMode::Off,
         None,
     )
     .unwrap();
@@ -173,7 +172,6 @@ async fn boot_agent_covers_podman_ssh_errors_disabled_stdio_and_http_reuse() {
             transport: McpTransportMode::Stdio,
             bind: "127.0.0.1:0",
             advertise_url: None,
-            isolate: crate::config::McpIsolateMode::Off,
             isolate_image: None,
             container_build: None,
             config_path: None,
@@ -196,7 +194,6 @@ async fn boot_agent_covers_podman_ssh_errors_disabled_stdio_and_http_reuse() {
             transport: McpTransportMode::Http,
             bind: "127.0.0.1:0",
             advertise_url: None,
-            isolate: crate::config::McpIsolateMode::Off,
             isolate_image: None,
             container_build: None,
             config_path: None,
@@ -220,7 +217,6 @@ async fn boot_agent_covers_podman_ssh_errors_disabled_stdio_and_http_reuse() {
             transport: McpTransportMode::Stdio,
             bind: "127.0.0.1:0",
             advertise_url: None,
-            isolate: crate::config::McpIsolateMode::Off,
             isolate_image: None,
             container_build: None,
             config_path: None,
@@ -248,7 +244,6 @@ async fn boot_agent_covers_podman_ssh_errors_disabled_stdio_and_http_reuse() {
             transport: McpTransportMode::Auto,
             bind: "127.0.0.1:0",
             advertise_url: None,
-            isolate: crate::config::McpIsolateMode::Off,
             isolate_image: None,
             container_build: None,
             config_path: None,
@@ -267,7 +262,6 @@ async fn boot_agent_covers_podman_ssh_errors_disabled_stdio_and_http_reuse() {
             transport: McpTransportMode::Auto,
             bind: "127.0.0.1:0",
             advertise_url: None,
-            isolate: crate::config::McpIsolateMode::Off,
             isolate_image: None,
             container_build: None,
             config_path: None,
@@ -289,11 +283,16 @@ async fn boot_agent_covers_podman_ssh_errors_disabled_stdio_and_http_reuse() {
             transport: McpTransportMode::Http,
             bind: "127.0.0.1:0",
             advertise_url: None,
-            isolate: crate::config::McpIsolateMode::Off,
             isolate_image: None,
             container_build: None,
             config_path: None,
-            tool_ctx: McpToolContext::default(),
+            tool_ctx: McpToolContext {
+                worker: Some(Arc::new(crate::mcp::worker::McpRepoWorker::from_io(
+                    tokio::io::BufReader::new(tokio::io::empty()),
+                    tokio::io::sink(),
+                ))),
+                ..Default::default()
+            },
         },
     )
     .await
@@ -321,7 +320,6 @@ async fn boot_agent_covers_podman_ssh_errors_disabled_stdio_and_http_reuse() {
             transport: McpTransportMode::Auto,
             bind: "127.0.0.1:0",
             advertise_url: None,
-            isolate: crate::config::McpIsolateMode::Off,
             isolate_image: None,
             container_build: None,
             config_path: None,
@@ -353,7 +351,6 @@ async fn boot_agent_covers_podman_ssh_errors_disabled_stdio_and_http_reuse() {
             transport: McpTransportMode::Auto,
             bind: "127.0.0.1:0",
             advertise_url: None,
-            isolate: crate::config::McpIsolateMode::Off,
             isolate_image: None,
             container_build: None,
             config_path: None,

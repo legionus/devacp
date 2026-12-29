@@ -155,11 +155,15 @@ jobs:
           # 2. Ignored Podman sandbox E2E test
           cargo llvm-cov test --locked --no-report --lib \
             podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery -- --ignored --nocapture
-          # 3. Ignored Podman OpenCode HTTP MCP E2E test & mock ACP HTTP handshake
+          # 3. Ignored Podman OpenCode HTTP MCP E2E test, mock ACP HTTP handshake, and mcp-serve E2E tests
           cargo llvm-cov test --locked --no-report --test e2e_cli \
             podman_opencode_http_e2e_check -- --ignored --nocapture
           cargo llvm-cov test --locked --no-report --test e2e_cli \
             devacp_check_runs_full_http_mcp_handshake_with_mock_acp_agent -- --ignored --nocapture
+          cargo llvm-cov test --locked --no-report --test e2e_cli \
+            mcp_serve_handles_primary_and_ref_repo_with_clean_stdout_jsonrpc -- --ignored --nocapture
+          cargo llvm-cov test --locked --no-report --test e2e_cli \
+            mcp_serve_edit_mode_exposes_edit_tools_and_blocks_git_internals -- --ignored --nocapture
           # 4. Emit LCOV artifact, JSON summary, GitHub Annotation + Job Summary, and enforce ratchet floor
           cargo llvm-cov report --lcov --output-path lcov.info
           cargo llvm-cov report --json --summary-only --output-path coverage-summary.json
@@ -320,6 +324,8 @@ jobs:
               ;;
             mock-http-check)
               cargo test --locked --test e2e_cli devacp_check_runs_full_http_mcp_handshake_with_mock_acp_agent -- --ignored --nocapture
+              cargo test --locked --test e2e_cli mcp_serve_handles_primary_and_ref_repo_with_clean_stdout_jsonrpc -- --ignored --nocapture
+              cargo test --locked --test e2e_cli mcp_serve_edit_mode_exposes_edit_tools_and_blocks_git_internals -- --ignored --nocapture
               ;;
             *)
               echo "unknown e2e matrix entry: ${{ matrix.e2e }}" >&2

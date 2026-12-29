@@ -3,8 +3,8 @@
 //! Typed registry for `set`, `unset`, and `reset` configuration options.
 
 use crate::config::{
-    AppConfig, ClipboardCommand, McpAccessMode, McpIsolateMode, McpTransportMode, MessageFormat,
-    NotifyMode, PlanBannerMode, parse_command_words,
+    AppConfig, ClipboardCommand, McpAccessMode, McpTransportMode, MessageFormat, NotifyMode,
+    PlanBannerMode, parse_command_words,
 };
 use crate::loop_guard::LoopGuardMode;
 use crate::status_bar::{
@@ -172,9 +172,6 @@ pub(crate) fn set_option(
         }
         "mcp_advertise_url" => {
             cfg.mcp.advertise_url = parse_opt_string("mcp_advertise_url", value)?;
-        }
-        "mcp_isolate" => {
-            cfg.mcp.isolate = McpIsolateMode::parse_str(value)?;
         }
         "mcp_isolate_image" => {
             let parsed = parse_opt_string("mcp_isolate_image", value)?;
@@ -390,7 +387,6 @@ pub(crate) fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
         "mcp_access" => cfg.mcp.access = def.mcp.access,
         "mcp_bind" => cfg.mcp.bind = def.mcp.bind,
         "mcp_advertise_url" => cfg.mcp.advertise_url = def.mcp.advertise_url,
-        "mcp_isolate" => cfg.mcp.isolate = def.mcp.isolate,
         "mcp_isolate_image" => cfg.mcp.isolate_image = def.mcp.isolate_image,
         "mcp_max_search_matches" => cfg.mcp.max_search_matches = def.mcp.max_search_matches,
         "mcp_max_tree_entries" => cfg.mcp.max_tree_entries = def.mcp.max_tree_entries,

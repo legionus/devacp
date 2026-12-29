@@ -42,6 +42,7 @@ fn init_git_repo(root: &Path, rel_file: &str, body: &str) {
 }
 
 #[test]
+#[ignore = "requires podman"]
 fn mcp_serve_handles_primary_and_ref_repo_with_clean_stdout_jsonrpc() {
     let tmp = tempfile::tempdir().unwrap();
     let primary = tmp.path().join("primary");
@@ -436,6 +437,7 @@ fn sandbox_list_cli_runs_cleanly() {
 }
 
 #[test]
+#[ignore = "requires podman"]
 fn mcp_serve_edit_mode_exposes_edit_tools_and_blocks_git_internals() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");

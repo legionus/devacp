@@ -26,18 +26,16 @@ Three orthogonal layers never leak into each other:
     │   │   bridge (isolated)              │
     │   └──────────────────────────────────┘
     │
-    │ NDJSON stdio (mcp_isolate)
+    │ NDJSON stdio (mandatory)
     │──►┌──────────────────────────────────┐
-    │   │ MCP worker container             │
-    │   │ (`mcp_isolate = auto/podman`)    │
+    │   │ MCP worker container (Podman)    │
     │   │ • Read-only repo_* / skill tools │
     │   │ • network=none, read-only FS     │
-    │   │ • cap-std fallback in-process    │
-    │   │   when podman unavailable        │
-    │   │  • writes & exec stay in-process │
+    │   │ • Fail-closed (no host fallback) │
+    │   │ • writes & exec stay behind gate │
     │   └──────────────────────────────────┘
     │
-    │ local / podman / qemu / ssh
+    │ podman / qemu / ssh
     └──►┌──────────────────────────────────┐
         │ Build sandbox                    │
         │ • Clean toolchain                │
@@ -52,7 +50,7 @@ Three orthogonal layers never leak into each other:
 Key invariants:
 
 - **No background daemon:** MCP server, agent process/container, and build sandbox live and shut down with the foreground `devacp` process (`SIGINT`/`SIGTERM`).
-- **Isolated read-only MCP tools (`mcp_isolate`):** unattended read-only tools (`repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`, `skill`) can run inside a dedicated `--network=none --read-only --cap-drop=ALL --pids-limit=64` Podman worker container; `"auto"` (default) enables this only when Podman and the worker image are available and degrades gracefully to in-process `cap-std` containment otherwise (see [MCP Server & Tools](mcp.md#isolated-read-only-worker-mcp_isolate)). Mutating tools and sandbox jobs always stay in-process behind TUI approval.
+- **Isolated read-only MCP tools (mandatory Podman):** unattended read-only tools (`repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`, `skill`) always run inside a dedicated `--network=none --read-only --cap-drop=ALL --pids-limit=64` Podman worker container (fail-closed, no host fallback; see [MCP Server & Tools](mcp.md#isolated-read-only-worker-mandatory-podman)). Mutating tools and sandbox jobs stay behind TUI approval.
 - **No source tree in agent runtime:** Podman and SSH agents get an empty `--tmpfs` over their working directory (Podman) and access files exclusively through token-efficient MCP tools.
 - **Untrusted-agent threat model:** Path/symlink containment, `.git/` isolation, argument-injection defense, terminal escape/BiDi sanitization (`src/sanitize.rs`), bounded I/O (`src/io_util.rs`), `#![forbid(unsafe_code)]`, and no auto-approved permissions in code.
 
@@ -63,9 +61,9 @@ Key invariants:
 | Streamable HTTP (`src/mcp/http.rs`) | Agent advertises `mcpCapabilities.http == true` | Ephemeral port, UUID v4 (`122`-bit entropy) Bearer token (constant-time check), `Host` allowlist, `Origin` rejected (`403`), `4 MiB` body cap. Default `network = "host"` binds `127.0.0.1`; `network = "bridge"` binds `0.0.0.0:0` and advertises `host.containers.internal:{port}/mcp`; SSH uses `ssh -R` loopback forwarding. |
 | `stdio` (`devacp mcp-serve`) | Host agent without HTTP MCP support | `stdout` reserved strictly for JSON-RPC 2.0 frames; logs go to `stderr` or `--log-file`. |
 
-### Isolated MCP Worker (`mcp_isolate`)
+### Isolated MCP Worker (Mandatory Podman)
 
-Best-effort containment for the unattended read-only tool surface: when `mcp_isolate` is `"auto"` (default) or `"podman"`, those calls (`repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`, `skill`) are proxied over bounded NDJSON stdio into a dedicated container running `devacp mcp-serve --worker`:
+Mandatory containment for the unattended read-only tool surface: those calls (`repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`, `skill`) are always proxied over bounded NDJSON stdio into a dedicated container running `devacp mcp-serve --worker`:
 
 ```text
   devacp (host TUI) ── NDJSON stdio ──► MCP worker container (`podman --rm -i`)
@@ -75,7 +73,7 @@ Best-effort containment for the unattended read-only tool surface: when `mcp_iso
                                           • mounts only devacp binary + repo/refs/skills (all :ro)
 ```
 
-Graceful degradation is deliberate: `"auto"` falls back to in-process `cap-std` containment when `podman` is missing, the worker image cannot be built or started, or startup fails; `"podman"` fails hard instead of silently weakening isolation; `"off"` keeps everything in-process. Only the read-only surface moves into the container — `repo_edit`, `git_commit`, `sandbox_exec`, and `sandbox_job` always execute in-process behind per-action TUI approval, so host state and credentials never enter the worker.
+Startup is fail-closed: if `podman` is missing, the worker image cannot be built or started, or the startup `git` readiness check fails, MCP startup returns an error instead of falling back to in-process host execution. Configure an optional prebuilt image with `mcp_isolate_image`. Only the read-only surface runs in this `:ro` worker — `repo_edit`, `git_commit`, `sandbox_exec`, and `sandbox_job` stay behind per-action TUI approval.
 
 Full protocol, output format, tool table, and loop-guard details: [MCP Server & Tools](mcp.md).
 

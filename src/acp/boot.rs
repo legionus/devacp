@@ -6,7 +6,7 @@ use crate::acp::launcher::{
 };
 use crate::acp::types::{AcpEvent, InitializeResult, McpHttpHeader, McpServerSpec};
 use crate::agents::build_config::AgentBuildConfig;
-use crate::config::{AgentPreset, AgentRuntime, McpAccessMode, McpIsolateMode, McpTransportMode};
+use crate::config::{AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
 use crate::mcp::worker::{McpRepoWorker, McpWorkerSpawnSpec};
@@ -164,7 +164,6 @@ pub(crate) struct McpAttachOptions<'a> {
     pub transport: McpTransportMode,
     pub bind: &'a str,
     pub advertise_url: Option<&'a str>,
-    pub isolate: McpIsolateMode,
     pub isolate_image: Option<&'a str>,
     pub container_build: Option<&'a AgentBuildConfig>,
     pub tool_ctx: McpToolContext,
@@ -175,7 +174,6 @@ struct StartHttpWorkerArgs<'a> {
     repo: Arc<RepoContext>,
     bind: &'a str,
     advertise_url: Option<&'a str>,
-    isolate: McpIsolateMode,
     isolate_image: Option<&'a str>,
     container_build: Option<&'a AgentBuildConfig>,
     config_dir: Option<&'a std::path::Path>,
@@ -186,16 +184,17 @@ async fn start_http_with_worker(mut args: StartHttpWorkerArgs<'_>) -> Result<Emb
     if args.tool_ctx.worker.is_none() {
         let default_build = AgentBuildConfig::default();
         let build_cfg = args.container_build.unwrap_or(&default_build);
-        args.tool_ctx.worker = McpRepoWorker::maybe_spawn(&McpWorkerSpawnSpec {
-            mode: args.isolate,
-            image: args.isolate_image,
-            container_build: build_cfg,
-            config_dir: args.config_dir,
-            repo: &args.repo,
-            refs: &args.tool_ctx.refs,
-            skills_dir: args.tool_ctx.skills.root(),
-        })
-        .await?;
+        args.tool_ctx.worker = Some(
+            McpRepoWorker::spawn(&McpWorkerSpawnSpec {
+                image: args.isolate_image,
+                container_build: build_cfg,
+                config_dir: args.config_dir,
+                repo: &args.repo,
+                refs: &args.tool_ctx.refs,
+                skills_dir: args.tool_ctx.skills.root(),
+            })
+            .await?,
+        );
     }
     let spawned_worker = args.tool_ctx.worker.as_ref().map(Arc::clone);
     match EmbeddedHttpMcp::start_with_context(
@@ -310,7 +309,6 @@ pub(crate) async fn boot_agent_reusing_mcp_cancellable(
                             repo,
                             bind: eff_bind,
                             advertise_url: eff_adv,
-                            isolate: mcp.isolate,
                             isolate_image: mcp.isolate_image,
                             container_build: mcp.container_build,
                             config_dir: mcp.config_path.and_then(std::path::Path::parent),
@@ -348,7 +346,6 @@ pub(crate) async fn boot_agent_reusing_mcp_cancellable(
                             repo: Arc::clone(&repo),
                             bind: mcp.bind,
                             advertise_url: mcp.advertise_url,
-                            isolate: mcp.isolate,
                             isolate_image: mcp.isolate_image,
                             container_build: mcp.container_build,
                             config_dir: mcp.config_path.and_then(std::path::Path::parent),
@@ -522,7 +519,6 @@ async fn reuse_or_attach_mcp(
                     repo,
                     bind: mcp.bind,
                     advertise_url: mcp.advertise_url,
-                    isolate: mcp.isolate,
                     isolate_image: mcp.isolate_image,
                     container_build: mcp.container_build,
                     config_dir: mcp.config_path.and_then(std::path::Path::parent),
@@ -547,7 +543,6 @@ async fn reuse_or_attach_mcp(
             agent_label.as_deref(),
             &mcp.tool_ctx.refs,
             mcp.tool_ctx.access_mode,
-            mcp.isolate,
             mcp.isolate_image,
         )?],
         server: None,
@@ -563,7 +558,6 @@ pub(crate) fn build_embedded_mcp_descriptor(
     agent_label: Option<&str>,
     refs: &RefRepoRegistry,
     access_mode: McpAccessMode,
-    isolate: McpIsolateMode,
     isolate_image: Option<&str>,
 ) -> Result<McpServerSpec> {
     let exe = std::env::current_exe().context("Cannot resolve current devacp executable path")?;
@@ -585,10 +579,6 @@ pub(crate) fn build_embedded_mcp_descriptor(
     if access_mode == McpAccessMode::Edit {
         args.push("--mcp-access".to_string());
         args.push("edit".to_string());
-    }
-    if isolate != McpIsolateMode::default() {
-        args.push("--mcp-isolate".to_string());
-        args.push(isolate.as_str().to_string());
     }
     if let Some(img) = isolate_image.map(str::trim).filter(|s| !s.is_empty()) {
         args.push("--mcp-isolate-image".to_string());

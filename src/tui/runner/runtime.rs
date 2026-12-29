@@ -1062,7 +1062,6 @@ pub(crate) async fn boot_repo_runtime(
             transport: mcp_opts.transport,
             bind: &mcp_opts.bind,
             advertise_url: mcp_opts.advertise_url.as_deref(),
-            isolate: mcp_opts.isolate,
             isolate_image: mcp_opts.isolate_image.as_deref(),
             container_build: Some(&container_build),
             tool_ctx,
