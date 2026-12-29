@@ -195,6 +195,7 @@ pub(crate) struct McpToolContext {
     pub loop_guard: LoopGuardConfig,
     pub tool_event_tx: Option<tokio::sync::mpsc::UnboundedSender<McpToolEvent>>,
     pub worker: Option<Arc<crate::mcp::worker::McpRepoWorker>>,
+    pub edit_worker: Option<Arc<crate::mcp::worker::McpEditWorker>>,
 }
 
 impl Default for McpToolContext {
@@ -214,6 +215,7 @@ impl Default for McpToolContext {
             loop_guard: LoopGuardConfig::default(),
             tool_event_tx: None,
             worker: None,
+            edit_worker: None,
         }
     }
 }
@@ -469,6 +471,7 @@ pub(crate) struct ToolRegistry {
     loop_tracker: Mutex<ReadOnlyLoopTracker>,
     tool_event_tx: Option<tokio::sync::mpsc::UnboundedSender<McpToolEvent>>,
     worker: Option<Arc<crate::mcp::worker::McpRepoWorker>>,
+    edit_worker: Option<Arc<crate::mcp::worker::McpEditWorker>>,
 }
 
 struct ActiveSandboxHandle {
@@ -517,11 +520,16 @@ impl ToolRegistry {
             loop_tracker: Mutex::new(ReadOnlyLoopTracker::new(ctx.loop_guard)),
             tool_event_tx: ctx.tool_event_tx,
             worker: ctx.worker,
+            edit_worker: ctx.edit_worker,
         }
     }
 
     pub(crate) fn worker_handle(&self) -> Option<Arc<crate::mcp::worker::McpRepoWorker>> {
         self.worker.as_ref().map(Arc::clone)
+    }
+
+    pub(crate) fn edit_worker_handle(&self) -> Option<Arc<crate::mcp::worker::McpEditWorker>> {
+        self.edit_worker.as_ref().map(Arc::clone)
     }
 
     fn emit_tool_event(&self, ev: McpToolEvent) {
@@ -988,7 +996,7 @@ pub(crate) fn resolve_public_repo_path(
     Ok(resolved)
 }
 
-fn parse_args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, ToolError> {
+pub(crate) fn parse_args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, ToolError> {
     serde_json::from_value(value).map_err(|e| ToolError::InvalidArgs(e.to_string()))
 }
 

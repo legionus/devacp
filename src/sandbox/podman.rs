@@ -504,15 +504,13 @@ pub(crate) fn build_start_args(
     Ok(args)
 }
 
-fn append_git_protection_args(
+/// Mount `repo.root/.git` read-only at `<container_workdir>/.git` when present,
+/// rejecting symlinked `.git` entries to protect repository metadata.
+pub(crate) fn append_git_ro_mount(
     args: &mut Vec<String>,
-    cfg: &SandboxConfig,
     repo: &RepoContext,
+    container_workdir: &str,
 ) -> Result<()> {
-    let mode = cfg.effective_protect_git();
-    if mode == SandboxGitProtection::Off || !repo.is_git {
-        return Ok(());
-    }
     let dot_git = repo.root.join(".git");
     let meta = match std::fs::symlink_metadata(&dot_git) {
         Ok(m) => m,
@@ -526,20 +524,48 @@ fn append_git_protection_args(
     };
     if meta.file_type().is_symlink() {
         return Err(anyhow!(
-            "Refusing to mount symlinked '.git' into Podman sandbox"
+            "Refusing to mount symlinked '.git' into Podman container"
         ));
     }
+    validate_host_bind_path(&dot_git, "repository .git path")?;
+    args.push("-v".to_string());
+    args.push(format!("{}:{container_workdir}/.git:ro", dot_git.display()));
+    Ok(())
+}
 
+fn append_git_protection_args(
+    args: &mut Vec<String>,
+    cfg: &SandboxConfig,
+    repo: &RepoContext,
+) -> Result<()> {
+    let mode = cfg.effective_protect_git();
+    if mode == SandboxGitProtection::Off || !repo.is_git {
+        return Ok(());
+    }
     match mode {
         SandboxGitProtection::Off => {}
         SandboxGitProtection::Ro => {
             if cfg.mount == SandboxMountMode::Rw {
-                validate_host_bind_path(&dot_git, "repository .git path")?;
-                args.push("-v".to_string());
-                args.push(format!("{}:{CONTAINER_WORKDIR}/.git:ro", dot_git.display()));
+                append_git_ro_mount(args, repo, CONTAINER_WORKDIR)?;
             }
         }
         SandboxGitProtection::Mask => {
+            let dot_git = repo.root.join(".git");
+            let meta = match std::fs::symlink_metadata(&dot_git) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => {
+                    return Err(anyhow!(
+                        "Failed to inspect repository .git '{}': {e}",
+                        dot_git.display()
+                    ));
+                }
+            };
+            if meta.file_type().is_symlink() {
+                return Err(anyhow!(
+                    "Refusing to mount symlinked '.git' into Podman sandbox"
+                ));
+            }
             if meta.is_dir() {
                 args.push("--tmpfs".to_string());
                 args.push(format!(

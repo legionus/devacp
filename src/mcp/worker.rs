@@ -9,7 +9,10 @@
 
 use crate::agents::build_config::AgentBuildConfig;
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
-use crate::mcp::tools::{McpToolContext, ToolError, ToolExecOutput, ToolRegistry};
+use crate::mcp::edit::{
+    PreparedFileOp, PreparedWrite, RepoEditArgs, apply_prepared_ops_blocking, prepare_repo_edit,
+};
+use crate::mcp::tools::{McpToolContext, ToolError, ToolExecOutput, ToolRegistry, parse_args};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
@@ -93,20 +96,44 @@ pub(crate) struct WorkerPodmanSpec<'a> {
     pub skills_dir: Option<&'a Path>,
 }
 
-/// Build `podman run ...` arguments for an isolated read-only MCP worker container.
-pub(crate) fn build_worker_podman_args(spec: &WorkerPodmanSpec<'_>) -> Result<Vec<String>> {
-    validate_safe_token(spec.image, "mcp_isolate_image")?;
-    validate_safe_token(spec.container_name, "mcp worker container name")?;
-    validate_host_bind_path(spec.host_exe, "devacp binary path")?;
-    validate_host_bind_path(&spec.repo.root, "repository root")?;
+fn format_tool_error(err: ToolError) -> (&'static str, String) {
+    match err {
+        ToolError::UnknownTool(n) => ("unknown", n),
+        ToolError::InvalidArgs(m) => ("invalid_args", m),
+        ToolError::Execution(m) => ("execution", m),
+    }
+}
 
-    let mut args = vec![
+fn decode_tool_error(
+    error_kind: Option<&str>,
+    message: Option<String>,
+    fallback: &str,
+) -> ToolError {
+    let msg = message.unwrap_or_else(|| fallback.to_string());
+    match error_kind {
+        Some("unknown") => ToolError::UnknownTool(msg),
+        Some("invalid_args") => ToolError::InvalidArgs(msg),
+        _ => ToolError::Execution(msg),
+    }
+}
+
+fn short_container_suffix() -> String {
+    Uuid::new_v4()
+        .simple()
+        .to_string()
+        .chars()
+        .take(12)
+        .collect()
+}
+
+fn append_common_podman_isolation_args(args: &mut Vec<String>, container_name: &str) {
+    args.extend([
         "run".to_string(),
         "-i".to_string(),
         "--rm".to_string(),
         "--init".to_string(),
         "--name".to_string(),
-        spec.container_name.to_string(),
+        container_name.to_string(),
         "--network=none".to_string(),
         "--read-only".to_string(),
         "--cap-drop=ALL".to_string(),
@@ -118,6 +145,19 @@ pub(crate) fn build_worker_podman_args(spec: &WorkerPodmanSpec<'_>) -> Result<Ve
         "HOME=/tmp".to_string(),
         "-e".to_string(),
         "DEVACP_MCP_WORKER=1".to_string(),
+    ]);
+}
+
+/// Build `podman run ...` arguments for an isolated read-only MCP worker container.
+pub(crate) fn build_worker_podman_args(spec: &WorkerPodmanSpec<'_>) -> Result<Vec<String>> {
+    validate_safe_token(spec.image, "mcp_isolate_image")?;
+    validate_safe_token(spec.container_name, "mcp worker container name")?;
+    validate_host_bind_path(spec.host_exe, "devacp binary path")?;
+    validate_host_bind_path(&spec.repo.root, "repository root")?;
+
+    let mut args = Vec::new();
+    append_common_podman_isolation_args(&mut args, spec.container_name);
+    args.extend([
         "-e".to_string(),
         "GIT_OPTIONAL_LOCKS=0".to_string(),
         "-e".to_string(),
@@ -137,7 +177,7 @@ pub(crate) fn build_worker_podman_args(spec: &WorkerPodmanSpec<'_>) -> Result<Ve
         ),
         "-v".to_string(),
         format!("{}:{WORKER_WORKDIR}:ro", spec.repo.root.display()),
-    ];
+    ]);
 
     if spec.repo.is_worktree
         && let Some(common_root) = spec.repo.common_root.as_deref()
@@ -199,15 +239,78 @@ pub(crate) fn build_worker_podman_args(spec: &WorkerPodmanSpec<'_>) -> Result<Ve
     Ok(args)
 }
 
+/// Parameters for building the isolated RW Podman edit-worker command line.
+pub(crate) struct EditWorkerPodmanSpec<'a> {
+    pub container_name: &'a str,
+    pub image: &'a str,
+    pub host_exe: &'a Path,
+    pub repo: &'a RepoContext,
+}
+
+/// Build `podman run ...` arguments for an isolated RW MCP edit-worker container.
+///
+/// Mounts only the `devacp` binary (`:ro`), `/work:rw`, and `/work/.git:ro`
+/// (rejecting symlinked `.git`), with no network, no `$HOME`, no `/refs`, and
+/// no `/skills`.
+pub(crate) fn build_edit_worker_podman_args(
+    spec: &EditWorkerPodmanSpec<'_>,
+) -> Result<Vec<String>> {
+    validate_safe_token(spec.image, "mcp_isolate_image")?;
+    validate_safe_token(spec.container_name, "mcp edit worker container name")?;
+    validate_host_bind_path(spec.host_exe, "devacp binary path")?;
+    validate_host_bind_path(&spec.repo.root, "repository root")?;
+
+    let mut args = Vec::new();
+    append_common_podman_isolation_args(&mut args, spec.container_name);
+    args.extend([
+        "-v".to_string(),
+        format!(
+            "{}:{WORKER_BINARY_CONTAINER_PATH}:ro",
+            spec.host_exe.display()
+        ),
+        "-v".to_string(),
+        format!("{}:{WORKER_WORKDIR}:rw", spec.repo.root.display()),
+    ]);
+    crate::sandbox::podman::append_git_ro_mount(&mut args, spec.repo, WORKER_WORKDIR)?;
+    args.extend([
+        "-w".to_string(),
+        WORKER_WORKDIR.to_string(),
+        "--entrypoint".to_string(),
+        String::new(),
+        spec.image.to_string(),
+        WORKER_BINARY_CONTAINER_PATH.to_string(),
+        "mcp-serve".to_string(),
+        "--edit-worker".to_string(),
+        "--repo".to_string(),
+        WORKER_WORKDIR.to_string(),
+    ]);
+    Ok(args)
+}
+
+/// Resolve the Podman image tag used for MCP worker containers (requiring
+/// `podman` in `PATH` and auto-building the cached worker image when unset).
+pub(crate) async fn resolve_worker_image(
+    image: Option<&str>,
+    container_build: &AgentBuildConfig,
+    config_dir: Option<&Path>,
+) -> Result<String> {
+    if crate::agents::probe::find_in_path("podman").is_none() {
+        return Err(anyhow!("Isolated MCP worker requires 'podman' in PATH"));
+    }
+    if let Some(img) = image.map(str::trim).filter(|s| !s.is_empty()) {
+        Ok(img.to_string())
+    } else {
+        crate::container_image::ensure_mcp_worker_image(container_build, config_dir).await
+    }
+}
+
 struct WorkerTransport {
     reader: Box<dyn AsyncBufRead + Unpin + Send>,
     writer: Option<Box<dyn AsyncWrite + Unpin + Send>>,
     child: Option<Child>,
 }
 
-/// Client handle to an isolated read-only MCP worker process communicating via
-/// bounded NDJSON lines over stdio.
-pub(crate) struct McpRepoWorker {
+struct WorkerProcess {
     transport: Mutex<WorkerTransport>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     stderr_task: Option<tokio::task::JoinHandle<()>>,
@@ -215,28 +318,9 @@ pub(crate) struct McpRepoWorker {
     next_id: AtomicU64,
 }
 
-impl fmt::Debug for McpRepoWorker {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("McpRepoWorker")
-            .field("container_name", &self.container_name)
-            .finish()
-    }
-}
-
-/// Parameters controlling how [`McpRepoWorker::spawn`] starts an isolated
-/// Podman MCP worker container.
-pub(crate) struct McpWorkerSpawnSpec<'a> {
-    pub image: Option<&'a str>,
-    pub container_build: &'a AgentBuildConfig,
-    pub config_dir: Option<&'a Path>,
-    pub repo: &'a RepoContext,
-    pub refs: &'a RefRepoRegistry,
-    pub skills_dir: Option<&'a Path>,
-}
-
-impl McpRepoWorker {
+impl WorkerProcess {
     #[cfg(test)]
-    pub(crate) fn from_io<R, W>(reader: R, writer: W) -> Self
+    fn from_io<R, W>(reader: R, writer: W) -> Self
     where
         R: AsyncBufRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
@@ -254,70 +338,25 @@ impl McpRepoWorker {
         }
     }
 
-    /// Spawn an isolated Podman MCP worker (fail-closed).
-    ///
-    /// Requires `podman` in `PATH`, uses `spec.image` when set or auto-builds
-    /// `localhost/devacp-mcp-worker:<hash16>` when unset, and fails loudly on
-    /// any error without falling back to host execution.
-    pub(crate) async fn spawn(spec: &McpWorkerSpawnSpec<'_>) -> Result<Arc<Self>> {
-        if crate::agents::probe::find_in_path("podman").is_none() {
-            return Err(anyhow!("Isolated MCP worker requires 'podman' in PATH"));
-        }
-        let target_image = if let Some(img) = spec.image.map(str::trim).filter(|s| !s.is_empty()) {
-            img.to_string()
-        } else {
-            crate::container_image::ensure_mcp_worker_image(spec.container_build, spec.config_dir)
-                .await?
-        };
-        let worker =
-            Self::spawn_podman(&target_image, spec.repo, spec.refs, spec.skills_dir).await?;
-        Ok(Arc::new(worker))
-    }
-
-    async fn spawn_podman(
-        image: &str,
-        repo: &RepoContext,
-        refs: &RefRepoRegistry,
-        skills_dir: Option<&Path>,
-    ) -> Result<Self> {
-        let host_exe =
-            std::env::current_exe().context("Cannot resolve current devacp executable path")?;
-        let container_name = format!(
-            "devacp-mcp-{}",
-            Uuid::new_v4()
-                .simple()
-                .to_string()
-                .chars()
-                .take(12)
-                .collect::<String>()
-        );
-        let args = build_worker_podman_args(&WorkerPodmanSpec {
-            container_name: &container_name,
-            image,
-            host_exe: &host_exe,
-            repo,
-            refs,
-            skills_dir,
-        })?;
-
+    fn spawn_podman_process(container_name: String, args: &[String], label: &str) -> Result<Self> {
         let mut cmd = Command::new("podman");
-        cmd.args(&args)
+        cmd.args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
-        let mut child = cmd.spawn().with_context(|| {
-            format!("Failed to spawn Podman MCP worker container '{container_name}'")
-        })?;
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("Failed to spawn {label} container '{container_name}'"))?;
         let stdin = child
             .stdin
             .take()
-            .ok_or_else(|| anyhow!("Failed to capture Podman MCP worker stdin"))?;
+            .ok_or_else(|| anyhow!("Failed to capture {label} stdin"))?;
         let stdout = child
             .stdout
             .take()
-            .ok_or_else(|| anyhow!("Failed to capture Podman MCP worker stdout"))?;
+            .ok_or_else(|| anyhow!("Failed to capture {label} stdout"))?;
         let stderr = child.stderr.take();
 
         let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(MAX_WORKER_STDERR_LINES)));
@@ -338,7 +377,7 @@ impl McpRepoWorker {
             })
         });
 
-        let worker = Self {
+        Ok(Self {
             transport: Mutex::new(WorkerTransport {
                 reader: Box::new(BufReader::new(stdout)),
                 writer: Some(Box::new(stdin)),
@@ -348,22 +387,11 @@ impl McpRepoWorker {
             stderr_task,
             container_name: Some(container_name),
             next_id: AtomicU64::new(1),
-        };
+        })
+    }
 
-        if let Err(err) = worker
-            .ping_checked(repo.is_git)
-            .await
-            .with_context(|| format!("MCP worker image '{image}' failed startup readiness check"))
-        {
-            let stderr_msg = worker.format_stderr_tail().await;
-            worker.shutdown().await;
-            return Err(if stderr_msg.is_empty() {
-                err
-            } else {
-                anyhow!("{err:#}\nWorker stderr:\n{stderr_msg}")
-            });
-        }
-        Ok(worker)
+    fn next_request_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
     }
 
     async fn format_stderr_tail(&self) -> String {
@@ -371,61 +399,157 @@ impl McpRepoWorker {
         buf.iter().cloned().collect::<Vec<_>>().join("\n")
     }
 
-    async fn round_trip(
+    async fn round_trip_json<Req, Resp>(
         &self,
-        req: &WorkerRequest,
+        req: &Req,
         timeout: Duration,
-    ) -> Result<WorkerResponse, ToolError> {
-        let mut line = serde_json::to_string(req).map_err(|e| {
-            ToolError::Execution(format!("Failed to encode MCP worker request: {e}"))
-        })?;
+        label: &str,
+    ) -> Result<Resp, ToolError>
+    where
+        Req: Serialize,
+        Resp: for<'de> Deserialize<'de>,
+    {
+        let mut line = serde_json::to_string(req)
+            .map_err(|e| ToolError::Execution(format!("Failed to encode {label} request: {e}")))?;
         line.push('\n');
 
         let mut transport = self.transport.lock().await;
         let WorkerTransport { reader, writer, .. } = &mut *transport;
         let Some(writer) = writer.as_mut() else {
-            return Err(ToolError::Execution(
-                "Isolated MCP worker is closed".to_string(),
-            ));
+            return Err(ToolError::Execution(format!("{label} is closed")));
         };
 
         let io_res = tokio::time::timeout(timeout, async {
             writer
                 .write_all(line.as_bytes())
                 .await
-                .map_err(|e| format!("Failed to write to isolated MCP worker: {e}"))?;
+                .map_err(|e| format!("Failed to write to {label}: {e}"))?;
             writer
                 .flush()
                 .await
-                .map_err(|e| format!("Failed to flush isolated MCP worker stdin: {e}"))?;
+                .map_err(|e| format!("Failed to flush {label} stdin: {e}"))?;
             let resp_line = match read_bounded_line(reader, MAX_LINE_BYTES).await {
                 Ok(Some(l)) => l,
-                Ok(None) => return Err("Isolated MCP worker exited unexpectedly (EOF)".to_string()),
+                Ok(None) => return Err(format!("{label} exited unexpectedly (EOF)")),
                 Err(BoundedReadError::TooLong { max_bytes }) => {
-                    return Err(format!(
-                        "Isolated MCP worker response exceeded {max_bytes} bytes"
-                    ));
+                    return Err(format!("{label} response exceeded {max_bytes} bytes"));
                 }
                 Err(BoundedReadError::Io(e)) => {
-                    return Err(format!("Failed to read isolated MCP worker response: {e}"));
+                    return Err(format!("Failed to read {label} response: {e}"));
                 }
             };
-            serde_json::from_str::<WorkerResponse>(resp_line.trim())
-                .map_err(|e| format!("Invalid JSON response from isolated MCP worker: {e}"))
+            serde_json::from_str::<Resp>(resp_line.trim())
+                .map_err(|e| format!("Invalid JSON response from {label}: {e}"))
         })
         .await;
 
-        let resp = match io_res {
-            Ok(Ok(r)) => r,
-            Ok(Err(msg)) => return Err(ToolError::Execution(msg)),
-            Err(_) => {
-                return Err(ToolError::Execution(format!(
-                    "Isolated MCP worker timed out after {}s",
-                    timeout.as_secs()
-                )));
-            }
-        };
+        match io_res {
+            Ok(Ok(r)) => Ok(r),
+            Ok(Err(msg)) => Err(ToolError::Execution(msg)),
+            Err(_) => Err(ToolError::Execution(format!(
+                "{label} timed out after {}s",
+                timeout.as_secs()
+            ))),
+        }
+    }
 
+    async fn shutdown(&self) {
+        let (writer, child) = {
+            let mut transport = self.transport.lock().await;
+            (transport.writer.take(), transport.child.take())
+        };
+        if let Some(mut w) = writer {
+            let _ = w.shutdown().await;
+            drop(w);
+        }
+        if let Some(mut c) = child
+            && tokio::time::timeout(WORKER_SHUTDOWN_WAIT, c.wait())
+                .await
+                .is_err()
+        {
+            let _ = c.kill().await;
+            let _ = c.wait().await;
+        }
+        if let Some(name) = self.container_name.as_deref() {
+            crate::sandbox::podman::stop_container(name).await;
+        }
+        if let Some(task) = self.stderr_task.as_ref() {
+            task.abort();
+        }
+    }
+}
+
+/// Client handle to an isolated read-only MCP worker process communicating via
+/// bounded NDJSON lines over stdio.
+pub(crate) struct McpRepoWorker {
+    proc: WorkerProcess,
+}
+
+impl fmt::Debug for McpRepoWorker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpRepoWorker")
+            .field("container_name", &self.proc.container_name)
+            .finish()
+    }
+}
+
+impl McpRepoWorker {
+    #[cfg(test)]
+    pub(crate) fn from_io<R, W>(reader: R, writer: W) -> Self
+    where
+        R: AsyncBufRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self {
+            proc: WorkerProcess::from_io(reader, writer),
+        }
+    }
+
+    /// Spawn an isolated Podman MCP worker using an already resolved image tag.
+    pub(crate) async fn spawn_with_image(
+        image: &str,
+        repo: &RepoContext,
+        refs: &RefRepoRegistry,
+        skills_dir: Option<&Path>,
+    ) -> Result<Arc<Self>> {
+        let host_exe =
+            std::env::current_exe().context("Cannot resolve current devacp executable path")?;
+        let container_name = format!("devacp-mcp-{}", short_container_suffix());
+        let args = build_worker_podman_args(&WorkerPodmanSpec {
+            container_name: &container_name,
+            image,
+            host_exe: &host_exe,
+            repo,
+            refs,
+            skills_dir,
+        })?;
+        let proc = WorkerProcess::spawn_podman_process(container_name, &args, "Podman MCP worker")?;
+        let worker = Self { proc };
+        if let Err(err) = worker
+            .ping_checked(repo.is_git)
+            .await
+            .with_context(|| format!("MCP worker image '{image}' failed startup readiness check"))
+        {
+            let stderr_msg = worker.proc.format_stderr_tail().await;
+            worker.shutdown().await;
+            return Err(if stderr_msg.is_empty() {
+                err
+            } else {
+                anyhow!("{err:#}\nWorker stderr:\n{stderr_msg}")
+            });
+        }
+        Ok(Arc::new(worker))
+    }
+
+    async fn round_trip(
+        &self,
+        req: &WorkerRequest,
+        timeout: Duration,
+    ) -> Result<WorkerResponse, ToolError> {
+        let resp: WorkerResponse = self
+            .proc
+            .round_trip_json(req, timeout, "Isolated MCP worker")
+            .await?;
         if resp.id != req.id {
             return Err(ToolError::Execution(format!(
                 "Isolated MCP worker returned mismatched response id (expected {}, got {})",
@@ -441,7 +565,7 @@ impl McpRepoWorker {
     }
 
     pub(crate) async fn ping_checked(&self, expect_git: bool) -> Result<()> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.proc.next_request_id();
         let req = WorkerRequest {
             id,
             ping: true,
@@ -473,7 +597,7 @@ impl McpRepoWorker {
         name: &str,
         args: Value,
     ) -> Result<ToolExecOutput, ToolError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = self.proc.next_request_id();
         let req = WorkerRequest {
             id,
             ping: false,
@@ -486,40 +610,178 @@ impl McpRepoWorker {
             let display = resp.display.unwrap_or_else(|| ToolDisplay::minimal(name));
             Ok(ToolExecOutput::simple(text, display))
         } else {
-            let msg = resp
-                .message
-                .unwrap_or_else(|| "Isolated MCP worker tool error".to_string());
-            match resp.error_kind.as_deref() {
-                Some("unknown") => Err(ToolError::UnknownTool(msg)),
-                Some("invalid_args") => Err(ToolError::InvalidArgs(msg)),
-                _ => Err(ToolError::Execution(msg)),
-            }
+            Err(decode_tool_error(
+                resp.error_kind.as_deref(),
+                resp.message,
+                "Isolated MCP worker tool error",
+            ))
         }
     }
 
     pub(crate) async fn shutdown(&self) {
-        let (writer, child) = {
-            let mut transport = self.transport.lock().await;
-            (transport.writer.take(), transport.child.take())
+        self.proc.shutdown().await;
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum EditWorkerOp {
+    Ping,
+    Prepare {
+        args: Value,
+    },
+    Apply {
+        ops: Vec<PreparedFileOp>,
+        checkpoint_id: Option<u64>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct EditWorkerRequest {
+    id: u64,
+    #[serde(flatten)]
+    op: EditWorkerOp,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct EditWorkerResponse {
+    id: u64,
+    ok: bool,
+    #[serde(default)]
+    pong: bool,
+    #[serde(default)]
+    prepared: Option<PreparedWrite>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    error_kind: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
+/// Client handle to an isolated RW Podman MCP edit worker communicating via
+/// bounded NDJSON lines over stdio.
+pub(crate) struct McpEditWorker {
+    proc: WorkerProcess,
+}
+
+impl fmt::Debug for McpEditWorker {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("McpEditWorker")
+            .field("container_name", &self.proc.container_name)
+            .finish()
+    }
+}
+
+impl McpEditWorker {
+    /// Spawn an isolated RW Podman edit-worker container mounting `/work:rw`
+    /// and `/work/.git:ro`.
+    pub(crate) async fn spawn_with_image(image: &str, repo: &RepoContext) -> Result<Arc<Self>> {
+        let host_exe =
+            std::env::current_exe().context("Cannot resolve current devacp executable path")?;
+        let container_name = format!("devacp-mcp-edit-{}", short_container_suffix());
+        let args = build_edit_worker_podman_args(&EditWorkerPodmanSpec {
+            container_name: &container_name,
+            image,
+            host_exe: &host_exe,
+            repo,
+        })?;
+        let proc =
+            WorkerProcess::spawn_podman_process(container_name, &args, "Podman MCP edit worker")?;
+        let worker = Self { proc };
+        if let Err(err) = worker.ping().await.with_context(|| {
+            format!("MCP edit worker image '{image}' failed startup readiness check")
+        }) {
+            let stderr_msg = worker.proc.format_stderr_tail().await;
+            worker.shutdown().await;
+            return Err(if stderr_msg.is_empty() {
+                err
+            } else {
+                anyhow!("{err:#}\nEdit worker stderr:\n{stderr_msg}")
+            });
+        }
+        Ok(Arc::new(worker))
+    }
+
+    async fn round_trip(
+        &self,
+        req: &EditWorkerRequest,
+        timeout: Duration,
+    ) -> Result<EditWorkerResponse, ToolError> {
+        let resp: EditWorkerResponse = self
+            .proc
+            .round_trip_json(req, timeout, "Isolated MCP edit worker")
+            .await?;
+        if resp.id != req.id {
+            return Err(ToolError::Execution(format!(
+                "Isolated MCP edit worker returned mismatched response id (expected {}, got {})",
+                req.id, resp.id
+            )));
+        }
+        Ok(resp)
+    }
+
+    pub(crate) async fn ping(&self) -> Result<()> {
+        let req = EditWorkerRequest {
+            id: self.proc.next_request_id(),
+            op: EditWorkerOp::Ping,
         };
-        if let Some(mut w) = writer {
-            let _ = w.shutdown().await;
-            drop(w);
+        let resp = self
+            .round_trip(&req, WORKER_PING_TIMEOUT)
+            .await
+            .map_err(|e| anyhow!("MCP edit worker handshake failed: {e}"))?;
+        if !resp.ok || !resp.pong {
+            return Err(anyhow!(
+                "MCP edit worker handshake returned unexpected response"
+            ));
         }
-        if let Some(mut c) = child
-            && tokio::time::timeout(WORKER_SHUTDOWN_WAIT, c.wait())
-                .await
-                .is_err()
-        {
-            let _ = c.kill().await;
-            let _ = c.wait().await;
+        Ok(())
+    }
+
+    pub(crate) async fn prepare_edit(&self, args: Value) -> Result<PreparedWrite, ToolError> {
+        let req = EditWorkerRequest {
+            id: self.proc.next_request_id(),
+            op: EditWorkerOp::Prepare { args },
+        };
+        let resp = self.round_trip(&req, WORKER_CALL_TIMEOUT).await?;
+        if resp.ok {
+            resp.prepared.ok_or_else(|| {
+                ToolError::Execution(
+                    "Isolated MCP edit worker returned empty prepare payload".into(),
+                )
+            })
+        } else {
+            Err(decode_tool_error(
+                resp.error_kind.as_deref(),
+                resp.message,
+                "Isolated MCP edit worker prepare error",
+            ))
         }
-        if let Some(name) = self.container_name.as_deref() {
-            crate::sandbox::podman::stop_container(name).await;
+    }
+
+    pub(crate) async fn apply_edit(
+        &self,
+        ops: Vec<PreparedFileOp>,
+        checkpoint_id: Option<u64>,
+    ) -> Result<String, ToolError> {
+        let req = EditWorkerRequest {
+            id: self.proc.next_request_id(),
+            op: EditWorkerOp::Apply { ops, checkpoint_id },
+        };
+        let resp = self.round_trip(&req, WORKER_CALL_TIMEOUT).await?;
+        if resp.ok {
+            Ok(resp.text.unwrap_or_default())
+        } else {
+            Err(decode_tool_error(
+                resp.error_kind.as_deref(),
+                resp.message,
+                "Isolated MCP edit worker apply error",
+            ))
         }
-        if let Some(task) = self.stderr_task.as_ref() {
-            task.abort();
-        }
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        self.proc.shutdown().await;
     }
 }
 
@@ -563,7 +825,7 @@ where
                     error_kind: Some("invalid_args".to_string()),
                     message: Some(format!("Request line exceeded {max_bytes} bytes")),
                 };
-                write_worker_response(&mut writer, &err_resp).await?;
+                write_json_line(&mut writer, &err_resp, "MCP worker").await?;
                 continue;
             }
             Err(BoundedReadError::Io(e)) => {
@@ -590,7 +852,7 @@ where
                     error_kind: Some("invalid_args".to_string()),
                     message: Some(format!("Invalid worker request JSON: {e}")),
                 };
-                write_worker_response(&mut writer, &err_resp).await?;
+                write_json_line(&mut writer, &err_resp, "MCP worker").await?;
                 continue;
             }
         };
@@ -647,11 +909,7 @@ where
                     message: None,
                 },
                 Err(err) => {
-                    let (kind, msg) = match err {
-                        ToolError::UnknownTool(n) => ("unknown", n),
-                        ToolError::InvalidArgs(m) => ("invalid_args", m),
-                        ToolError::Execution(m) => ("execution", m),
-                    };
+                    let (kind, msg) = format_tool_error(err);
                     WorkerResponse {
                         id: req.id,
                         ok: false,
@@ -667,25 +925,174 @@ where
             }
         };
 
-        write_worker_response(&mut writer, &resp).await?;
+        write_json_line(&mut writer, &resp, "MCP worker").await?;
     }
 }
 
-async fn write_worker_response<W: AsyncWrite + Unpin>(
+/// Run the isolated RW MCP edit-worker loop over process stdin/stdout.
+pub(crate) async fn run_edit_worker_stdio(repo: Arc<RepoContext>) -> Result<()> {
+    let stdin = BufReader::new(tokio::io::stdin());
+    let stdout = tokio::io::stdout();
+    run_edit_worker_stdio_io(stdin, stdout, repo).await
+}
+
+/// Run the isolated RW MCP edit-worker loop over arbitrary async streams.
+pub(crate) async fn run_edit_worker_stdio_io<R, W>(
+    mut reader: R,
+    mut writer: W,
+    repo: Arc<RepoContext>,
+) -> Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    loop {
+        let line = match read_bounded_line(&mut reader, MAX_LINE_BYTES).await {
+            Ok(Some(l)) => l,
+            Ok(None) => return Ok(()),
+            Err(BoundedReadError::TooLong { max_bytes }) => {
+                let err_resp = EditWorkerResponse {
+                    id: 0,
+                    ok: false,
+                    pong: false,
+                    prepared: None,
+                    text: None,
+                    error_kind: Some("invalid_args".to_string()),
+                    message: Some(format!("Request line exceeded {max_bytes} bytes")),
+                };
+                write_json_line(&mut writer, &err_resp, "MCP edit worker").await?;
+                continue;
+            }
+            Err(BoundedReadError::Io(e)) => {
+                return Err(anyhow!("Edit worker stdin I/O error: {e}"));
+            }
+        };
+
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let req: EditWorkerRequest = match serde_json::from_str(trimmed) {
+            Ok(r) => r,
+            Err(e) => {
+                let err_resp = EditWorkerResponse {
+                    id: 0,
+                    ok: false,
+                    pong: false,
+                    prepared: None,
+                    text: None,
+                    error_kind: Some("invalid_args".to_string()),
+                    message: Some(format!("Invalid edit worker request JSON: {e}")),
+                };
+                write_json_line(&mut writer, &err_resp, "MCP edit worker").await?;
+                continue;
+            }
+        };
+
+        let resp = match req.op {
+            EditWorkerOp::Ping => EditWorkerResponse {
+                id: req.id,
+                ok: true,
+                pong: true,
+                prepared: None,
+                text: None,
+                error_kind: None,
+                message: None,
+            },
+            EditWorkerOp::Prepare { args } => {
+                let repo_owned = Arc::clone(&repo);
+                let res = tokio::task::spawn_blocking(move || {
+                    let parsed: RepoEditArgs = parse_args(args)?;
+                    prepare_repo_edit(&repo_owned, parsed)
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    Err(ToolError::Execution(format!(
+                        "Edit worker prepare task panicked: {e}"
+                    )))
+                });
+                match res {
+                    Ok(prepared) => EditWorkerResponse {
+                        id: req.id,
+                        ok: true,
+                        pong: false,
+                        prepared: Some(prepared),
+                        text: None,
+                        error_kind: None,
+                        message: None,
+                    },
+                    Err(err) => {
+                        let (kind, msg) = format_tool_error(err);
+                        EditWorkerResponse {
+                            id: req.id,
+                            ok: false,
+                            pong: false,
+                            prepared: None,
+                            text: None,
+                            error_kind: Some(kind.to_string()),
+                            message: Some(msg),
+                        }
+                    }
+                }
+            }
+            EditWorkerOp::Apply { ops, checkpoint_id } => {
+                let repo_owned = Arc::clone(&repo);
+                let res = tokio::task::spawn_blocking(move || {
+                    apply_prepared_ops_blocking(&repo_owned, ops, checkpoint_id)
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    Err(ToolError::Execution(format!(
+                        "Edit worker apply task panicked: {e}"
+                    )))
+                });
+                match res {
+                    Ok(text) => EditWorkerResponse {
+                        id: req.id,
+                        ok: true,
+                        pong: false,
+                        prepared: None,
+                        text: Some(text),
+                        error_kind: None,
+                        message: None,
+                    },
+                    Err(err) => {
+                        let (kind, msg) = format_tool_error(err);
+                        EditWorkerResponse {
+                            id: req.id,
+                            ok: false,
+                            pong: false,
+                            prepared: None,
+                            text: None,
+                            error_kind: Some(kind.to_string()),
+                            message: Some(msg),
+                        }
+                    }
+                }
+            }
+        };
+
+        write_json_line(&mut writer, &resp, "MCP edit worker").await?;
+    }
+}
+
+async fn write_json_line<W: AsyncWrite + Unpin, T: Serialize>(
     writer: &mut W,
-    resp: &WorkerResponse,
+    resp: &T,
+    label: &str,
 ) -> Result<()> {
-    let mut encoded =
-        serde_json::to_string(resp).context("Failed to serialize MCP worker response")?;
+    let mut encoded = serde_json::to_string(resp)
+        .with_context(|| format!("Failed to serialize {label} response"))?;
     encoded.push('\n');
     writer
         .write_all(encoded.as_bytes())
         .await
-        .context("Failed to write MCP worker response")?;
+        .with_context(|| format!("Failed to write {label} response"))?;
     writer
         .flush()
         .await
-        .context("Failed to flush MCP worker stdout")?;
+        .with_context(|| format!("Failed to flush {label} stdout"))?;
     Ok(())
 }
 

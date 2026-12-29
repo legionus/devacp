@@ -3,7 +3,10 @@
 //! Approval-gated repository edit tools and asynchronous sandbox execution jobs.
 
 use super::*;
-use crate::mcp::edit::{PreparedFileOp, RepoEditArgs, apply_prepared_write, prepare_repo_edit};
+use crate::mcp::edit::{
+    PreparedFileOp, RepoEditArgs, apply_prepared_write, attach_checkpoint_footer,
+    create_edit_checkpoint, prepare_repo_edit,
+};
 use crate::mcp::gate::{
     McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, format_argv_inline,
 };
@@ -1029,13 +1032,17 @@ impl ToolRegistry {
         }
         self.call_count.fetch_add(1, Ordering::Relaxed);
         let normalized = if args.is_null() { json!({}) } else { args };
-        let reg = Arc::clone(self);
-        let prepared = tokio::task::spawn_blocking(move || {
-            let parsed: RepoEditArgs = parse_args(normalized)?;
-            prepare_repo_edit(&reg.repo, parsed)
-        })
-        .await
-        .map_err(|e| ToolError::Execution(format!("Prepare task panicked: {e}")))??;
+        let prepared = if let Some(edit_worker) = self.edit_worker.as_ref() {
+            edit_worker.prepare_edit(normalized).await?
+        } else {
+            let reg = Arc::clone(self);
+            tokio::task::spawn_blocking(move || {
+                let parsed: RepoEditArgs = parse_args(normalized)?;
+                prepare_repo_edit(&reg.repo, parsed)
+            })
+            .await
+            .map_err(|e| ToolError::Execution(format!("Prepare task panicked: {e}")))??
+        };
 
         let mut rel_paths = Vec::new();
         let mut push_unique = |p: &str| {
@@ -1067,9 +1074,23 @@ impl ToolRegistry {
 
         match decision {
             McpApprovalDecision::Approved => {
-                let (text, display) =
-                    apply_prepared_write(&self.repo, prepared, self.checkpoints.as_ref()).await?;
-                Ok(ToolExecOutput::simple(text, display))
+                if let Some(edit_worker) = self.edit_worker.as_ref() {
+                    let checkpoint_id = create_edit_checkpoint(
+                        &self.repo,
+                        &prepared.approval_title,
+                        self.checkpoints.as_ref(),
+                    )
+                    .await?;
+                    let mut display = prepared.display;
+                    let text = edit_worker.apply_edit(prepared.ops, checkpoint_id).await?;
+                    attach_checkpoint_footer(&mut display, checkpoint_id);
+                    Ok(ToolExecOutput::simple(text, display))
+                } else {
+                    let (text, display) =
+                        apply_prepared_write(&self.repo, prepared, self.checkpoints.as_ref())
+                            .await?;
+                    Ok(ToolExecOutput::simple(text, display))
+                }
             }
             McpApprovalDecision::Denied(reason) => Err(ToolError::Execution(format!(
                 "User denied repo_edit: {reason}"

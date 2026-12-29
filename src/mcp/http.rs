@@ -3,7 +3,7 @@
 use crate::io_util::MAX_LINE_BYTES;
 use crate::mcp::protocol::{extract_tools_call_progress_token, process_jsonrpc_message};
 use crate::mcp::tools::{McpToolContext, ToolRegistry};
-use crate::mcp::worker::McpRepoWorker;
+use crate::mcp::worker::{McpEditWorker, McpRepoWorker};
 use crate::repo::RepoContext;
 use anyhow::{Context, Result};
 use axum::Router;
@@ -67,6 +67,7 @@ pub(crate) struct EmbeddedHttpMcp {
     bearer_token: String,
     call_count: Arc<AtomicU64>,
     worker: Option<Arc<McpRepoWorker>>,
+    edit_worker: Option<Arc<McpEditWorker>>,
     shutdown_tx: watch::Sender<bool>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -157,6 +158,7 @@ impl EmbeddedHttpMcp {
         let registry = Arc::new(ToolRegistry::with_tool_context(repo, tool_ctx));
         let call_count = registry.call_count_handle();
         let worker = registry.worker_handle();
+        let edit_worker = registry.edit_worker_handle();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let state = HttpMcpState {
             registry,
@@ -193,6 +195,7 @@ impl EmbeddedHttpMcp {
             bearer_token,
             call_count,
             worker,
+            edit_worker,
             shutdown_tx,
             task: Some(task),
         })
@@ -220,6 +223,9 @@ impl EmbeddedHttpMcp {
         {
             task.abort();
             let _ = task.await;
+        }
+        if let Some(edit_worker) = self.edit_worker.take() {
+            edit_worker.shutdown().await;
         }
         if let Some(worker) = self.worker.take() {
             worker.shutdown().await;

@@ -9,7 +9,7 @@ use crate::agents::build_config::AgentBuildConfig;
 use crate::config::{AgentPreset, AgentRuntime, McpAccessMode, McpTransportMode};
 use crate::mcp::http::EmbeddedHttpMcp;
 use crate::mcp::tools::{McpStoreContext, McpToolContext};
-use crate::mcp::worker::{McpRepoWorker, McpWorkerSpawnSpec};
+use crate::mcp::worker::{McpEditWorker, McpRepoWorker, resolve_worker_image};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use anyhow::{Context, Result, anyhow};
@@ -181,22 +181,42 @@ struct StartHttpWorkerArgs<'a> {
 }
 
 async fn start_http_with_worker(mut args: StartHttpWorkerArgs<'_>) -> Result<EmbeddedHttpMcp> {
-    if args.tool_ctx.worker.is_none() {
+    let need_ro = args.tool_ctx.worker.is_none();
+    let need_rw =
+        args.tool_ctx.access_mode == McpAccessMode::Edit && args.tool_ctx.edit_worker.is_none();
+    let mut spawned_ro = None;
+    let mut spawned_rw = None;
+    if need_ro || need_rw {
         let default_build = AgentBuildConfig::default();
         let build_cfg = args.container_build.unwrap_or(&default_build);
-        args.tool_ctx.worker = Some(
-            McpRepoWorker::spawn(&McpWorkerSpawnSpec {
-                image: args.isolate_image,
-                container_build: build_cfg,
-                config_dir: args.config_dir,
-                repo: &args.repo,
-                refs: &args.tool_ctx.refs,
-                skills_dir: args.tool_ctx.skills.root(),
-            })
-            .await?,
-        );
+        let target_image =
+            resolve_worker_image(args.isolate_image, build_cfg, args.config_dir).await?;
+        if need_ro {
+            let worker = McpRepoWorker::spawn_with_image(
+                &target_image,
+                &args.repo,
+                &args.tool_ctx.refs,
+                args.tool_ctx.skills.root(),
+            )
+            .await?;
+            spawned_ro = Some(Arc::clone(&worker));
+            args.tool_ctx.worker = Some(worker);
+        }
+        if need_rw {
+            match McpEditWorker::spawn_with_image(&target_image, &args.repo).await {
+                Ok(edit_worker) => {
+                    spawned_rw = Some(Arc::clone(&edit_worker));
+                    args.tool_ctx.edit_worker = Some(edit_worker);
+                }
+                Err(err) => {
+                    if let Some(w) = spawned_ro {
+                        w.shutdown().await;
+                    }
+                    return Err(err);
+                }
+            }
+        }
     }
-    let spawned_worker = args.tool_ctx.worker.as_ref().map(Arc::clone);
     match EmbeddedHttpMcp::start_with_context(
         args.repo,
         args.bind,
@@ -207,7 +227,10 @@ async fn start_http_with_worker(mut args: StartHttpWorkerArgs<'_>) -> Result<Emb
     {
         Ok(srv) => Ok(srv),
         Err(err) => {
-            if let Some(w) = spawned_worker {
+            if let Some(ew) = spawned_rw {
+                ew.shutdown().await;
+            }
+            if let Some(w) = spawned_ro {
                 w.shutdown().await;
             }
             Err(err)

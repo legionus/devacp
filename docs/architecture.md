@@ -73,7 +73,7 @@ Mandatory containment for the unattended read-only tool surface: those calls (`r
                                           • mounts only devacp binary + repo/refs/skills (all :ro)
 ```
 
-Startup is fail-closed: if `podman` is missing, the worker image cannot be built or started, or the startup `git` readiness check fails, MCP startup returns an error instead of falling back to in-process host execution. Configure an optional prebuilt image with `mcp_isolate_image`. Only the read-only surface runs in this `:ro` worker — `repo_edit`, `git_commit`, `sandbox_exec`, and `sandbox_job` stay behind per-action TUI approval.
+Startup is fail-closed: if `podman` is missing, the worker image cannot be built or started, or the startup `git` readiness check fails, MCP startup returns an error instead of falling back to in-process host execution. Configure an optional prebuilt image with `mcp_isolate_image`. Only the read-only surface runs in this `:ro` worker. In `edit` mode, `repo_edit` runs in a **separate** `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64` Podman container (`devacp mcp-serve --edit-worker`) mounting only the `devacp` binary (`:ro`), `/work:rw`, and `/work/.git:ro`; `prepare` runs before the TUI approval prompt, the host captures the git checkpoint on approval, and `apply` runs inside the edit worker. `git_commit`, `sandbox_exec`, and `sandbox_job` stay behind per-action TUI approval.
 
 Full protocol, output format, tool table, and loop-guard details: [MCP Server & Tools](mcp.md).
 

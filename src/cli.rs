@@ -166,6 +166,10 @@ enum Commands {
         #[arg(long, hide = true)]
         worker: bool,
 
+        /// Internal mode for the containerized RW MCP edit-worker process
+        #[arg(long, hide = true)]
+        edit_worker: bool,
+
         /// Internal skills directory path for worker mode
         #[arg(long, hide = true, value_name = "PATH")]
         skills_dir: Option<PathBuf>,
@@ -576,10 +580,15 @@ pub(crate) async fn run() -> Result<()> {
             mcp_access,
             mcp_isolate_image,
             worker,
+            edit_worker,
             skills_dir,
             display_root,
         }) => {
             init_logging(log_file.as_deref(), true)?;
+            if edit_worker {
+                let repo_ctx = Arc::new(RepoContext::discover(repo.as_deref())?);
+                return mcp::worker::run_edit_worker_stdio(repo_ctx).await;
+            }
             let cli_refs = parse_cli_refs(&refs)?;
             if worker {
                 let ref_registry = Arc::new(RefRepoRegistry::build(
@@ -604,28 +613,47 @@ pub(crate) async fn run() -> Result<()> {
             let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
             let repo_ctx = Arc::new(RepoContext::discover(repo.as_deref())?);
             let skill_registry = Arc::new(cfg.resolve_effective_skills(Some(repo_ctx.as_ref()))?);
+            let access_mode = cfg.resolve_effective_mcp_access(mcp_access, Some(repo_ctx.as_ref()));
             let isolate_image = mcp_isolate_image.or_else(|| cfg.mcp.isolate_image.clone());
-            let worker_handle =
-                mcp::worker::McpRepoWorker::spawn(&mcp::worker::McpWorkerSpawnSpec {
-                    image: isolate_image.as_deref(),
-                    container_build: &cfg.container_build,
-                    config_dir: config.as_deref().and_then(std::path::Path::parent),
-                    repo: &repo_ctx,
-                    refs: &ref_registry,
-                    skills_dir: skill_registry.root(),
-                })
-                .await?;
+            let target_image = mcp::worker::resolve_worker_image(
+                isolate_image.as_deref(),
+                &cfg.container_build,
+                config.as_deref().and_then(std::path::Path::parent),
+            )
+            .await?;
+            let worker_handle = mcp::worker::McpRepoWorker::spawn_with_image(
+                &target_image,
+                &repo_ctx,
+                &ref_registry,
+                skill_registry.root(),
+            )
+            .await?;
+            let edit_worker_handle = if access_mode == McpAccessMode::Edit {
+                match mcp::worker::McpEditWorker::spawn_with_image(&target_image, &repo_ctx).await {
+                    Ok(w) => Some(w),
+                    Err(err) => {
+                        worker_handle.shutdown().await;
+                        return Err(err);
+                    }
+                }
+            } else {
+                None
+            };
             let store_ctx = build_mcp_store_ctx(&cfg, agent.as_deref().unwrap_or("mcp-stdio"));
             let tool_ctx = McpToolContext {
                 store: store_ctx,
                 refs: ref_registry,
                 skills: skill_registry,
-                access_mode: cfg.resolve_effective_mcp_access(mcp_access, Some(repo_ctx.as_ref())),
+                access_mode,
                 loop_guard: cfg.loop_guard.clone(),
                 worker: Some(Arc::clone(&worker_handle)),
+                edit_worker: edit_worker_handle.as_ref().map(Arc::clone),
                 ..Default::default()
             };
             let res = mcp::protocol::run_mcp_stdio(repo_ctx, tool_ctx).await;
+            if let Some(ew) = edit_worker_handle {
+                ew.shutdown().await;
+            }
             worker_handle.shutdown().await;
             res
         }

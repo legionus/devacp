@@ -9,11 +9,11 @@ use crate::tool_display::{
     ToolDisplay, ToolDisplayBody, build_lcs_edit_diff, build_write_file_diff,
 };
 use schemars::JsonSchema;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io::{ErrorKind, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -136,27 +136,24 @@ pub(crate) fn prepare_repo_edit(
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum PreparedFileOp {
     Write {
-        abs_path: PathBuf,
         rel_path: String,
         content: String,
         summary_note: Option<String>,
     },
     Delete {
-        abs_path: PathBuf,
         rel_path: String,
     },
     Move {
-        from_abs: PathBuf,
         from_rel: String,
-        to_abs: PathBuf,
         to_rel: String,
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PreparedWrite {
     pub ops: Vec<PreparedFileOp>,
     pub approval_title: String,
@@ -232,7 +229,6 @@ fn prepare_write_file(
 
     Ok(PreparedWrite {
         ops: vec![PreparedFileOp::Write {
-            abs_path,
             rel_path: rel_path.clone(),
             content: args.content,
             summary_note: Some(format!("{line_count} lines")),
@@ -490,7 +486,6 @@ fn prepare_edit(repo: &RepoContext, args: EditFileInput) -> Result<PreparedWrite
     };
     Ok(PreparedWrite {
         ops: vec![PreparedFileOp::Write {
-            abs_path,
             rel_path,
             content: updated,
             summary_note: Some(summary_note),
@@ -507,8 +502,7 @@ fn prepare_delete_file(repo: &RepoContext, path: &str) -> Result<PreparedWrite, 
     let root_dir = repo
         .open_root_dir()
         .map_err(|e| ToolError::Execution(e.to_string()))?;
-    let (parent_dir, file_name) =
-        verify_parent_inside_root(&root_dir, repo, &abs_path, &rel_path, false)?;
+    let (parent_dir, file_name) = verify_parent_inside_root(&root_dir, repo, &rel_path, false)?;
     let meta = parent_dir
         .symlink_metadata(&file_name)
         .map_err(|e| ToolError::Execution(format!("Target '{rel_path}' does not exist: {e}")))?;
@@ -538,7 +532,6 @@ fn prepare_delete_file(repo: &RepoContext, path: &str) -> Result<PreparedWrite, 
     };
     Ok(PreparedWrite {
         ops: vec![PreparedFileOp::Delete {
-            abs_path,
             rel_path: rel_path.clone(),
         }],
         approval_title: format!("Delete {rel_path}"),
@@ -587,12 +580,7 @@ fn prepare_move_file(repo: &RepoContext, args: MoveFileInput) -> Result<Prepared
         body: ToolDisplayBody::None,
     };
     Ok(PreparedWrite {
-        ops: vec![PreparedFileOp::Move {
-            from_abs,
-            from_rel,
-            to_abs,
-            to_rel,
-        }],
+        ops: vec![PreparedFileOp::Move { from_rel, to_rel }],
         approval_title: format!("Move {summary}"),
         diff_preview: preview,
         display,
@@ -602,12 +590,18 @@ fn prepare_move_file(repo: &RepoContext, args: MoveFileInput) -> Result<Prepared
 fn verify_parent_inside_root(
     root_dir: &cap_std::fs::Dir,
     repo: &RepoContext,
-    abs_path: &Path,
     rel_path: &str,
     create_missing: bool,
 ) -> Result<(cap_std::fs::Dir, OsString), ToolError> {
+    let rel_candidate = Path::new(rel_path);
+    if rel_path.trim().is_empty() || rel_candidate.is_absolute() {
+        return Err(ToolError::Execution(format!(
+            "Refusing non-relative edit path '{rel_path}'"
+        )));
+    }
+    let abs_path = repo.root.join(rel_candidate);
     let rel = repo
-        .relative_public_path(abs_path)
+        .relative_public_path(&abs_path)
         .map_err(|e| ToolError::Execution(format!("{e} ('{rel_path}')")))?;
     let rel_parent = rel.parent().unwrap_or_else(|| Path::new(""));
     let file_name = rel
@@ -627,19 +621,17 @@ fn verify_parent_inside_root(
 fn ensure_parent_inside_root(
     root_dir: &cap_std::fs::Dir,
     repo: &RepoContext,
-    abs_path: &Path,
     rel_path: &str,
 ) -> Result<(cap_std::fs::Dir, OsString), ToolError> {
-    verify_parent_inside_root(root_dir, repo, abs_path, rel_path, true)
+    verify_parent_inside_root(root_dir, repo, rel_path, true)
 }
 
 fn verify_existing_parent_inside_root(
     root_dir: &cap_std::fs::Dir,
     repo: &RepoContext,
-    abs_path: &Path,
     rel_path: &str,
 ) -> Result<(cap_std::fs::Dir, OsString), ToolError> {
-    verify_parent_inside_root(root_dir, repo, abs_path, rel_path, false)
+    verify_parent_inside_root(root_dir, repo, rel_path, false)
 }
 
 fn write_file_atomically_no_symlink(
@@ -740,6 +732,125 @@ fn ensure_non_symlink_regular_file(
     Ok(())
 }
 
+pub(crate) async fn create_edit_checkpoint(
+    repo: &RepoContext,
+    approval_title: &str,
+    checkpoints: Option<&Arc<Mutex<CheckpointManager>>>,
+) -> Result<Option<u64>, ToolError> {
+    if repo.is_git
+        && let Some(mgr) = checkpoints
+    {
+        let mut guard = mgr.lock().await;
+        let cp = guard
+            .ensure_turn_checkpoint(approval_title)
+            .map_err(|e| ToolError::Execution(format!("Failed to create git checkpoint: {e}")))?;
+        Ok(Some(cp.id))
+    } else {
+        Ok(None)
+    }
+}
+
+pub(crate) fn attach_checkpoint_footer(display: &mut ToolDisplay, checkpoint_id: Option<u64>) {
+    if let Some(id) = checkpoint_id
+        && let ToolDisplayBody::Diff { ref mut footer, .. } = display.body
+    {
+        *footer = Some(format!("checkpoint #{id}"));
+    }
+}
+
+pub(crate) fn apply_prepared_ops_blocking(
+    repo: &RepoContext,
+    ops: Vec<PreparedFileOp>,
+    checkpoint_id: Option<u64>,
+) -> Result<String, ToolError> {
+    let root_dir = repo
+        .open_root_dir()
+        .map_err(|e| ToolError::Execution(e.to_string()))?;
+    let mut written = Vec::new();
+    let mut deleted = Vec::new();
+    let mut moved = Vec::new();
+    for op in ops {
+        match op {
+            PreparedFileOp::Write {
+                rel_path,
+                content,
+                summary_note,
+            } => {
+                let (parent_dir, file_name) =
+                    ensure_parent_inside_root(&root_dir, repo, &rel_path)?;
+                write_file_atomically_no_symlink(
+                    &parent_dir,
+                    &file_name,
+                    &rel_path,
+                    content.as_bytes(),
+                )?;
+                match summary_note {
+                    Some(note) => written.push(format!("{rel_path} ({note})")),
+                    None => written.push(rel_path),
+                }
+            }
+            PreparedFileOp::Delete { rel_path } => {
+                let (parent_dir, file_name) =
+                    verify_existing_parent_inside_root(&root_dir, repo, &rel_path)?;
+                ensure_non_symlink_regular_file(&parent_dir, &file_name, "Target", &rel_path)?;
+                parent_dir.remove_file(&file_name).map_err(|e| {
+                    ToolError::Execution(format!("Failed to delete '{rel_path}': {e}"))
+                })?;
+                deleted.push(rel_path);
+            }
+            PreparedFileOp::Move { from_rel, to_rel } => {
+                let (from_dir, from_name) =
+                    verify_existing_parent_inside_root(&root_dir, repo, &from_rel)?;
+                ensure_non_symlink_regular_file(&from_dir, &from_name, "Source", &from_rel)?;
+
+                let (to_dir, to_name) = ensure_parent_inside_root(&root_dir, repo, &to_rel)?;
+                match to_dir.symlink_metadata(&to_name) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        return Err(ToolError::Execution(format!(
+                            "Destination '{to_rel}' is a symbolic link"
+                        )));
+                    }
+                    Ok(meta) if meta.is_dir() => {
+                        return Err(ToolError::Execution(format!(
+                            "Destination '{to_rel}' is a directory"
+                        )));
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(ToolError::Execution(format!(
+                            "Failed to inspect destination '{to_rel}': {e}"
+                        )));
+                    }
+                }
+                from_dir
+                    .rename(&from_name, &to_dir, &to_name)
+                    .map_err(|e| {
+                        ToolError::Execution(format!(
+                            "Failed to move '{from_rel}' to '{to_rel}': {e}"
+                        ))
+                    })?;
+                moved.push(format!("{from_rel} -> {to_rel}"));
+            }
+        }
+    }
+
+    let mut parts = vec!["ok".to_string()];
+    if !written.is_empty() {
+        parts.push(format!("wrote={}", written.join(", ")));
+    }
+    if !deleted.is_empty() {
+        parts.push(format!("deleted={}", deleted.join(", ")));
+    }
+    if !moved.is_empty() {
+        parts.push(format!("moved={}", moved.join(", ")));
+    }
+    if let Some(id) = checkpoint_id {
+        parts.push(format!("checkpoint=#{id}"));
+    }
+    Ok(parts.join(" | "))
+}
+
 pub(crate) async fn apply_prepared_write(
     repo: &RepoContext,
     prepared: PreparedWrite,
@@ -751,130 +862,16 @@ pub(crate) async fn apply_prepared_write(
         diff_preview: _,
         mut display,
     } = prepared;
-    let checkpoint_id = if repo.is_git
-        && let Some(mgr) = checkpoints
-    {
-        let mut guard = mgr.lock().await;
-        let cp = guard
-            .ensure_turn_checkpoint(&approval_title)
-            .map_err(|e| ToolError::Execution(format!("Failed to create git checkpoint: {e}")))?;
-        Some(cp.id)
-    } else {
-        None
-    };
+    let checkpoint_id = create_edit_checkpoint(repo, &approval_title, checkpoints).await?;
 
     let repo_owned = repo.clone();
     let text = tokio::task::spawn_blocking(move || {
-        let root_dir = repo_owned
-            .open_root_dir()
-            .map_err(|e| ToolError::Execution(e.to_string()))?;
-        let mut written = Vec::new();
-        let mut deleted = Vec::new();
-        let mut moved = Vec::new();
-        for op in ops {
-            match op {
-                PreparedFileOp::Write {
-                    abs_path,
-                    rel_path,
-                    content,
-                    summary_note,
-                } => {
-                    let (parent_dir, file_name) =
-                        ensure_parent_inside_root(&root_dir, &repo_owned, &abs_path, &rel_path)?;
-                    write_file_atomically_no_symlink(
-                        &parent_dir,
-                        &file_name,
-                        &rel_path,
-                        content.as_bytes(),
-                    )?;
-                    match summary_note {
-                        Some(note) => written.push(format!("{rel_path} ({note})")),
-                        None => written.push(rel_path),
-                    }
-                }
-                PreparedFileOp::Delete { abs_path, rel_path } => {
-                    let (parent_dir, file_name) = verify_existing_parent_inside_root(
-                        &root_dir,
-                        &repo_owned,
-                        &abs_path,
-                        &rel_path,
-                    )?;
-                    ensure_non_symlink_regular_file(&parent_dir, &file_name, "Target", &rel_path)?;
-                    parent_dir.remove_file(&file_name).map_err(|e| {
-                        ToolError::Execution(format!("Failed to delete '{rel_path}': {e}"))
-                    })?;
-                    deleted.push(rel_path);
-                }
-                PreparedFileOp::Move {
-                    from_abs,
-                    from_rel,
-                    to_abs,
-                    to_rel,
-                } => {
-                    let (from_dir, from_name) = verify_existing_parent_inside_root(
-                        &root_dir,
-                        &repo_owned,
-                        &from_abs,
-                        &from_rel,
-                    )?;
-                    ensure_non_symlink_regular_file(&from_dir, &from_name, "Source", &from_rel)?;
-
-                    let (to_dir, to_name) =
-                        ensure_parent_inside_root(&root_dir, &repo_owned, &to_abs, &to_rel)?;
-                    match to_dir.symlink_metadata(&to_name) {
-                        Ok(meta) if meta.file_type().is_symlink() => {
-                            return Err(ToolError::Execution(format!(
-                                "Destination '{to_rel}' is a symbolic link"
-                            )));
-                        }
-                        Ok(meta) if meta.is_dir() => {
-                            return Err(ToolError::Execution(format!(
-                                "Destination '{to_rel}' is a directory"
-                            )));
-                        }
-                        Ok(_) => {}
-                        Err(e) if e.kind() == ErrorKind::NotFound => {}
-                        Err(e) => {
-                            return Err(ToolError::Execution(format!(
-                                "Failed to inspect destination '{to_rel}': {e}"
-                            )));
-                        }
-                    }
-                    from_dir
-                        .rename(&from_name, &to_dir, &to_name)
-                        .map_err(|e| {
-                            ToolError::Execution(format!(
-                                "Failed to move '{from_rel}' to '{to_rel}': {e}"
-                            ))
-                        })?;
-                    moved.push(format!("{from_rel} -> {to_rel}"));
-                }
-            }
-        }
-
-        let mut parts = vec!["ok".to_string()];
-        if !written.is_empty() {
-            parts.push(format!("wrote={}", written.join(", ")));
-        }
-        if !deleted.is_empty() {
-            parts.push(format!("deleted={}", deleted.join(", ")));
-        }
-        if !moved.is_empty() {
-            parts.push(format!("moved={}", moved.join(", ")));
-        }
-        if let Some(id) = checkpoint_id {
-            parts.push(format!("checkpoint=#{id}"));
-        }
-        Ok(parts.join(" | "))
+        apply_prepared_ops_blocking(&repo_owned, ops, checkpoint_id)
     })
     .await
     .map_err(|e| ToolError::Execution(format!("Write task panicked: {e}")))??;
 
-    if let Some(id) = checkpoint_id
-        && let ToolDisplayBody::Diff { ref mut footer, .. } = display.body
-    {
-        *footer = Some(format!("checkpoint #{id}"));
-    }
+    attach_checkpoint_footer(&mut display, checkpoint_id);
     Ok((text, display))
 }
 
