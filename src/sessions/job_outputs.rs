@@ -6,6 +6,7 @@ use super::SessionStore;
 use super::schema::{SandboxJobOutputRecord, validate_output_id, validate_session_id};
 use crate::sandbox::inspect::{ensure_private_dir, set_file_mode_0600};
 use crate::sanitize::sanitize_terminal_text;
+use crate::util::truncate_utf8_bytes;
 use anyhow::{Context, Result, anyhow};
 use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
@@ -116,9 +117,38 @@ fn push_prefixed_line(out: &mut String, prefix: &str, line: &str, max_bytes: usi
     true
 }
 
-fn push_numbered_line(out: &mut String, line_no: usize, line: &str, max_bytes: usize) -> bool {
+const LONG_LINE_TRUNC_MARKER: &str = "...[line truncated]";
+
+fn push_prefixed_line_or_truncate_first(
+    out: &mut String,
+    prefix: &str,
+    line: &str,
+    max_bytes: usize,
+) -> (bool, bool) {
+    if push_prefixed_line(out, prefix, line, max_bytes) {
+        return (true, false);
+    }
+    if !out.is_empty() {
+        return (false, false);
+    }
+    let avail = max_bytes
+        .saturating_sub(prefix.len())
+        .saturating_sub(LONG_LINE_TRUNC_MARKER.len());
+    let head = truncate_utf8_bytes(line, avail);
+    out.push_str(prefix);
+    out.push_str(head);
+    out.push_str(LONG_LINE_TRUNC_MARKER);
+    (true, true)
+}
+
+fn push_numbered_line_or_truncate_first(
+    out: &mut String,
+    line_no: usize,
+    line: &str,
+    max_bytes: usize,
+) -> (bool, bool) {
     let prefix = format!("{line_no}|");
-    push_prefixed_line(out, &prefix, line, max_bytes)
+    push_prefixed_line_or_truncate_first(out, &prefix, line, max_bytes)
 }
 
 pub(crate) fn read_job_output_slice(
@@ -211,12 +241,22 @@ pub(crate) fn read_job_output_slice(
                     continue;
                 };
                 let line_no = idx + 1;
-                if push_numbered_line(&mut content, line_no, line, MAX_JOB_OUTPUT_SLICE_BYTES) {
+                let (pushed, line_truncated) = push_numbered_line_or_truncate_first(
+                    &mut content,
+                    line_no,
+                    line,
+                    MAX_JOB_OUTPUT_SLICE_BYTES,
+                );
+                if pushed {
                     if shown_start == 0 {
                         shown_start = line_no;
                     }
                     shown_end = line_no;
                     shown_count += 1;
+                    if line_truncated {
+                        truncated = true;
+                        break;
+                    }
                 } else {
                     truncated = true;
                     break;
@@ -259,12 +299,22 @@ pub(crate) fn read_job_output_slice(
                     } else {
                         format!("{line_no}-")
                     };
-                    if push_prefixed_line(&mut content, &prefix, line, MAX_JOB_OUTPUT_SLICE_BYTES) {
+                    let (pushed, line_truncated) = push_prefixed_line_or_truncate_first(
+                        &mut content,
+                        &prefix,
+                        line,
+                        MAX_JOB_OUTPUT_SLICE_BYTES,
+                    );
+                    if pushed {
                         if shown_start == 0 {
                             shown_start = line_no;
                         }
                         shown_end = line_no;
                         shown_count += 1;
+                        if line_truncated {
+                            truncated = true;
+                            break 'groups;
+                        }
                     } else {
                         truncated = true;
                         break 'groups;
@@ -293,10 +343,29 @@ pub(crate) fn read_job_output_slice(
         let mut truncated = start_idx > 0;
         for (idx, line) in lines.iter().enumerate().skip(start_idx).rev() {
             let line_no = idx + 1;
-            let prefix_len = format!("{line_no}|").len();
-            let extra = usize::from(!selected.is_empty()) + prefix_len + line.len();
+            let prefix = format!("{line_no}|");
+            let extra = usize::from(!selected.is_empty()) + prefix.len() + line.len();
             if used + extra > MAX_JOB_OUTPUT_SLICE_BYTES {
                 truncated = true;
+                if selected.is_empty() {
+                    let mut single = String::new();
+                    let _ = push_prefixed_line_or_truncate_first(
+                        &mut single,
+                        &prefix,
+                        line,
+                        MAX_JOB_OUTPUT_SLICE_BYTES,
+                    );
+                    return Ok(JobOutputSlice {
+                        stream: params.stream,
+                        total_lines,
+                        total_bytes,
+                        shown_start_line: line_no,
+                        shown_end_line: line_no,
+                        matched_lines: None,
+                        truncated: true,
+                        content: single,
+                    });
+                }
                 break;
             }
             used += extra;
@@ -342,12 +411,22 @@ pub(crate) fn read_job_output_slice(
             break;
         }
         let line_no = idx + 1;
-        if push_numbered_line(&mut content, line_no, line, MAX_JOB_OUTPUT_SLICE_BYTES) {
+        let (pushed, line_truncated) = push_numbered_line_or_truncate_first(
+            &mut content,
+            line_no,
+            line,
+            MAX_JOB_OUTPUT_SLICE_BYTES,
+        );
+        if pushed {
             if shown_start_line == 0 {
                 shown_start_line = line_no;
             }
             shown_end_line = line_no;
             shown_count += 1;
+            if line_truncated {
+                truncated = true;
+                break;
+            }
         } else {
             truncated = true;
             break;
@@ -390,10 +469,22 @@ impl SessionStore {
             return Ok(false);
         }
         tx.execute(
-            "INSERT OR REPLACE INTO sandbox_job_outputs (
+            "INSERT INTO sandbox_job_outputs (
                 output_id, repo_root, job_id, argv_json, exit_code, timed_out, truncated,
                 stdout_bytes, stderr_bytes, stdout_lines, stderr_lines, created_ts
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            ON CONFLICT(output_id) DO UPDATE SET
+                repo_root = excluded.repo_root,
+                job_id = excluded.job_id,
+                argv_json = excluded.argv_json,
+                exit_code = excluded.exit_code,
+                timed_out = excluded.timed_out,
+                truncated = excluded.truncated,
+                stdout_bytes = excluded.stdout_bytes,
+                stderr_bytes = excluded.stderr_bytes,
+                stdout_lines = excluded.stdout_lines,
+                stderr_lines = excluded.stderr_lines,
+                created_ts = excluded.created_ts",
             params![
                 valid_output_id,
                 rec.repo_root,

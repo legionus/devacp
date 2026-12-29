@@ -10,7 +10,7 @@ use crate::tool_display::ToolDisplay;
 use crate::tui::app::ChatItem;
 use crate::util::{random_hex, truncate_chars, truncate_utf8_bytes, xdg_path};
 use anyhow::{Context, Result, anyhow};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -659,12 +659,23 @@ pub(super) fn ensure_parent_dir(file_path: &Path) -> Result<()> {
     }
 }
 
-pub(super) fn restrict_file_permissions(path: &Path) -> Result<()> {
+pub(super) fn restrict_db_permissions(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
+        use std::ffi::OsString;
         use std::os::unix::fs::PermissionsExt;
-        if path.exists() {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+
+        let restrict_one = |p: &Path| -> Result<()> {
+            if p.exists() {
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600))?;
+            }
+            Ok(())
+        };
+        restrict_one(path)?;
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = OsString::from(path.as_os_str());
+            sidecar.push(suffix);
+            restrict_one(Path::new(&sidecar))?;
         }
     }
     #[cfg(not(unix))]
@@ -766,15 +777,16 @@ pub(super) fn has_column(conn: &Connection, table: &str, column: &str) -> Result
     Ok(false)
 }
 
-pub(super) fn init_schema(conn: &Connection) -> Result<()> {
-    let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+pub(super) fn init_schema(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let version: i32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > SCHEMA_VERSION {
         return Err(anyhow!(
             "Sessions database schema version {version} is newer than supported {SCHEMA_VERSION}"
         ));
     }
 
-    conn.execute_batch(
+    tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS sessions (
             id                    TEXT PRIMARY KEY,
             parent_session_id     TEXT REFERENCES sessions(id) ON DELETE SET NULL,
@@ -882,25 +894,26 @@ pub(super) fn init_schema(conn: &Connection) -> Result<()> {
     )
     .context("Failed to initialize sessions SQLite schema")?;
 
-    if !has_column(conn, "sessions", "fork_from_seq")? {
-        conn.execute("ALTER TABLE sessions ADD COLUMN fork_from_seq INTEGER", [])?;
+    if !has_column(&tx, "sessions", "fork_from_seq")? {
+        tx.execute("ALTER TABLE sessions ADD COLUMN fork_from_seq INTEGER", [])?;
     }
-    if !has_column(conn, "session_events", "excluded")? {
-        conn.execute(
+    if !has_column(&tx, "session_events", "excluded")? {
+        tx.execute(
             "ALTER TABLE session_events ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0",
             [],
         )?;
     }
-    if !has_column(conn, "sessions", "sandbox")? {
-        conn.execute(
+    if !has_column(&tx, "sessions", "sandbox")? {
+        tx.execute(
             "ALTER TABLE sessions ADD COLUMN sandbox TEXT NOT NULL DEFAULT ''",
             [],
         )?;
     }
 
     if version < SCHEMA_VERSION {
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
+    tx.commit()?;
     Ok(())
 }
 

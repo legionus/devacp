@@ -23,11 +23,11 @@ use crate::tui::app::ChatItem;
 use crate::util::{truncate_chars, truncate_utf8_bytes};
 use anyhow::{Context, Result, anyhow};
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, params_from_iter};
 use schema::{
     MAX_LIST_RESULTS, MAX_SESSION_EVENTS, MAX_TAGS_PER_ITEM, SESSION_SUMMARY_SELECT,
     build_fts_query, ensure_parent_dir, escape_like, init_schema, parse_filter_query,
-    query_session_tags, recompute_session_aggregates, restrict_file_permissions,
+    query_session_tags, recompute_session_aggregates, restrict_db_permissions,
     row_to_session_summary,
 };
 use std::io::Write;
@@ -112,19 +112,38 @@ impl SessionStore {
 
     pub(crate) fn open(db_path: PathBuf) -> Result<Self> {
         ensure_parent_dir(&db_path)?;
-        let conn = Connection::open(&db_path)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&db_path)
+            {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => {
+                    return Err(e).with_context(|| {
+                        format!("Failed to create sessions database {}", db_path.display())
+                    });
+                }
+            }
+        }
+        let mut conn = Connection::open(&db_path)
             .with_context(|| format!("Failed to open sessions database {}", db_path.display()))?;
-        restrict_file_permissions(&db_path)?;
+        restrict_db_permissions(&db_path)?;
 
         conn.execute_batch(
-            "PRAGMA journal_mode = WAL;
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = ON;
-             PRAGMA busy_timeout = 5000;
              PRAGMA synchronous = NORMAL;",
         )
         .context("Failed to configure SQLite session pragmas")?;
 
-        init_schema(&conn)?;
+        init_schema(&mut conn)?;
+        restrict_db_permissions(&db_path)?;
 
         Ok(Self {
             db_path,
@@ -405,6 +424,13 @@ impl SessionStore {
             }
             SessionRecord::TitleChange { title, .. } => {
                 let clean = truncate_chars(&sanitize_single_line(title), 200);
+                let old_title: Option<String> = tx
+                    .query_row(
+                        "SELECT title FROM sessions WHERE id = ?1",
+                        params![session_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
                 tx.execute(
                     "UPDATE sessions
                      SET updated_ts = MAX(updated_ts, ?2),
@@ -412,7 +438,20 @@ impl SessionStore {
                      WHERE id = ?1",
                     params![session_id, ts, clean],
                 )?;
-                if !clean.is_empty() {
+                if let Some(old_raw) = old_title.as_deref()
+                    && !old_raw.trim().is_empty()
+                    && old_raw != clean
+                    && let Some(rid) = tx
+                        .query_row(
+                            "SELECT rowid FROM session_fts WHERE session_id = ?1 AND content = ?2 LIMIT 1",
+                            params![session_id, old_raw],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .optional()?
+                {
+                    tx.execute("DELETE FROM session_fts WHERE rowid = ?1", params![rid])?;
+                }
+                if !clean.is_empty() && old_title.as_deref() != Some(clean.as_str()) {
                     tx.execute(
                         "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
                         params![session_id, clean],
@@ -617,14 +656,16 @@ impl SessionStore {
             let mut rows_to_copy: Vec<(i64, String, String, String)> = Vec::new();
             {
                 let mut stmt = tx.prepare(
-                    "SELECT ts, kind, text_body, payload_json
-                     FROM session_events
-                     WHERE session_id = ?1
-                       AND excluded = 0
-                       AND kind IN ('user_message', 'assistant_message', 'thought', 'tool_call', 'plan_update', 'plan_removed')
-                       AND (?2 IS NULL OR seq <= ?2)
-                     ORDER BY seq ASC
-                     LIMIT ?3",
+                    "SELECT ts, kind, text_body, payload_json FROM (
+                         SELECT seq, ts, kind, text_body, payload_json
+                         FROM session_events
+                         WHERE session_id = ?1
+                           AND excluded = 0
+                           AND kind IN ('user_message', 'assistant_message', 'thought', 'tool_call', 'plan_update', 'plan_removed')
+                           AND (?2 IS NULL OR seq <= ?2)
+                         ORDER BY seq DESC
+                         LIMIT ?3
+                     ) ORDER BY seq ASC",
                 )?;
                 let mapped = stmt.query_map(
                     params![p.source_session_id, p.up_to_seq, MAX_SESSION_EVENTS as i64],
@@ -867,7 +908,29 @@ impl SessionStore {
         add: &[String],
         remove: &[String],
     ) -> Result<Vec<String>> {
-        let mut current = self.get_session_tags(session_id)?;
+        validate_session_id(session_id)?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM sessions WHERE id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(anyhow!("Session '{session_id}' not found"));
+        }
+
+        let mut current: Vec<String> = {
+            let mut stmt =
+                tx.prepare("SELECT tag FROM session_tags WHERE session_id = ?1 ORDER BY tag ASC")?;
+            let rows = stmt.query_map(params![session_id], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
         for r in remove {
             let norm = normalize_tag(r)?;
             current.retain(|t| t != &norm);
@@ -883,7 +946,19 @@ impl SessionStore {
                 "Too many tags (max {MAX_TAGS_PER_ITEM} per session)"
             ));
         }
-        self.set_session_tags(session_id, &current)
+
+        tx.execute(
+            "DELETE FROM session_tags WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        for tag in &current {
+            tx.execute(
+                "INSERT OR IGNORE INTO session_tags (session_id, tag) VALUES (?1, ?2)",
+                params![session_id, tag],
+            )?;
+        }
+        tx.commit()?;
+        Ok(current)
     }
 
     pub(crate) fn search_sessions_for_repo(
@@ -1230,10 +1305,12 @@ impl SessionStore {
         };
 
         let mut stmt = conn.prepare(
-            "SELECT seq, excluded, payload_json FROM session_events
-             WHERE session_id = ?1
-             ORDER BY seq ASC
-             LIMIT ?2",
+            "SELECT seq, excluded, payload_json FROM (
+                 SELECT seq, excluded, payload_json FROM session_events
+                 WHERE session_id = ?1
+                 ORDER BY seq DESC
+                 LIMIT ?2
+             ) ORDER BY seq ASC",
         )?;
         let rows = stmt.query_map(params![session_id, MAX_SESSION_EVENTS as i64], |r| {
             Ok((
@@ -1245,22 +1322,22 @@ impl SessionStore {
 
         let mut items: Vec<ChatItem> = Vec::new();
         let mut replay_turns: Vec<ReplayTurn> = Vec::new();
-        let mut last_acp_session_id: Option<String> = if last_acp_sid_col.is_empty() {
+        let last_acp_session_id: Option<String> = if last_acp_sid_col.is_empty() {
             None
         } else {
             Some(sanitize_single_line(&last_acp_sid_col))
         };
-        let mut last_agent: Option<String> = if agent.is_empty() {
+        let last_agent: Option<String> = if agent.is_empty() {
             None
         } else {
             Some(sanitize_single_line(&agent))
         };
-        let mut last_model: Option<String> = if model.is_empty() {
+        let last_model: Option<String> = if model.is_empty() {
             None
         } else {
             Some(sanitize_single_line(&model))
         };
-        let mut last_mode: Option<String> = if mode.is_empty() {
+        let last_mode: Option<String> = if mode.is_empty() {
             None
         } else {
             Some(sanitize_single_line(&mode))
@@ -1270,7 +1347,7 @@ impl SessionStore {
         } else {
             Some(sanitize_single_line(&sandbox))
         };
-        let mut resolved_title = sanitize_single_line(&title);
+        let resolved_title = sanitize_single_line(&title);
         let mut plans: Vec<PlanState> = Vec::new();
 
         for row in rows {
@@ -1279,30 +1356,6 @@ impl SessionStore {
                 continue;
             };
             match rec {
-                SessionRecord::Meta {
-                    agent: a,
-                    model: m,
-                    mode: md,
-                    acp_session_id,
-                    title: t,
-                    ..
-                } => {
-                    if !a.is_empty() {
-                        last_agent = Some(sanitize_single_line(&a));
-                    }
-                    if !m.is_empty() {
-                        last_model = Some(sanitize_single_line(&m));
-                    }
-                    if !md.is_empty() {
-                        last_mode = Some(sanitize_single_line(&md));
-                    }
-                    if !acp_session_id.is_empty() {
-                        last_acp_session_id = Some(sanitize_single_line(&acp_session_id));
-                    }
-                    if !t.is_empty() && resolved_title.is_empty() {
-                        resolved_title = sanitize_single_line(&t);
-                    }
-                }
                 SessionRecord::UserMessage { ts, text } => {
                     let clean = sanitize_terminal_text(&text);
                     if !excluded {
@@ -1364,22 +1417,6 @@ impl SessionStore {
                         mime_type: None,
                     });
                 }
-                SessionRecord::ModeChange { mode: md, .. } => {
-                    if !md.is_empty() {
-                        last_mode = Some(sanitize_single_line(&md));
-                    }
-                }
-                SessionRecord::ModelChange { model: m, .. } => {
-                    if !m.is_empty() {
-                        last_model = Some(sanitize_single_line(&m));
-                    }
-                }
-                SessionRecord::TitleChange { title: t, .. } => {
-                    let clean = sanitize_single_line(&t);
-                    if !clean.is_empty() {
-                        resolved_title = clean;
-                    }
-                }
                 SessionRecord::PlanUpdate {
                     plan_id, content, ..
                 } => {
@@ -1388,7 +1425,12 @@ impl SessionStore {
                 SessionRecord::PlanRemoved { plan_id, .. } => {
                     apply_plan_removed(&mut plans, &plan_id);
                 }
-                SessionRecord::PermissionDecision { .. } | SessionRecord::SessionEnd { .. } => {}
+                SessionRecord::Meta { .. }
+                | SessionRecord::ModeChange { .. }
+                | SessionRecord::ModelChange { .. }
+                | SessionRecord::TitleChange { .. }
+                | SessionRecord::PermissionDecision { .. }
+                | SessionRecord::SessionEnd { .. } => {}
             }
         }
 
