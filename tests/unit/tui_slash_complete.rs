@@ -48,6 +48,15 @@ fn popup_active_respects_cursor_past_whitespace() {
 }
 
 #[test]
+fn popup_active_handles_multibyte_utf8_commands() {
+    // "/привет" is 7 chars (13 bytes); whitespace is at char index 7.
+    assert!(popup_active("/привет arg", 7));
+    assert!(!popup_active("/привет arg", 8));
+    assert!(!popup_active("/привет arg", 10));
+    assert!(popup_active("/привет", 7));
+}
+
+#[test]
 fn extract_query_strips_leading_slash_and_stops_at_whitespace() {
     assert_eq!(extract_query("/mo", 3), "mo");
     assert_eq!(extract_query("/", 1), "");

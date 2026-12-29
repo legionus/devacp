@@ -4880,3 +4880,15 @@ fn accept_agent_probe_accepts_only_active_generation_once() {
     assert_eq!(active, None);
     assert!(!super::accept_agent_probe(&mut active, 2));
 }
+
+#[test]
+fn cursor_char_at_click_accounts_for_soft_wrap_wide_chars_and_tabs() {
+    use crate::tui::app::cursor_char_at_click;
+
+    // Soft-wrapped line at width 6: "hello world" -> ["hello ", "world"].
+    assert_eq!(cursor_char_at_click("hello world", 6, 0, 1, 2), 8);
+    // Wide emoji (width 2): clicking at col 4 lands after "⚠️" (char index 2+2=4).
+    assert_eq!(cursor_char_at_click("ab⚠️cd", 10, 0, 0, 4), 4);
+    // Tab (width 4): clicking at col 5 lands on 'b' (char index 2).
+    assert_eq!(cursor_char_at_click("\tabc", 10, 0, 0, 5), 2);
+}

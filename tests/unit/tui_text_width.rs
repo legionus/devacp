@@ -125,3 +125,34 @@ fn wrap_plain_lines_indexed_preserves_char_ranges() {
         }
     }
 }
+
+#[test]
+fn wrap_editor_text_avoids_whitespace_only_blank_lines_and_maps_char_at_pos() {
+    // No blank whitespace-only line before "efgh" when breaking at width 4.
+    let a = wrap_editor_text("abcd efgh", 4);
+    let a_texts: Vec<&str> = a.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(
+        a_texts.iter().all(|l| !l.trim().is_empty()),
+        "unexpected blank line in {a_texts:?}"
+    );
+    assert_eq!(a_texts, vec!["abcd", " efg", "h"]);
+
+    // Leading spaces followed by long word at width 5 must not split off a blank line.
+    let b = wrap_editor_text("   abcdef", 5);
+    let b_texts: Vec<&str> = b.lines.iter().map(|l| l.text.as_str()).collect();
+    assert!(
+        b_texts.iter().all(|l| !l.trim().is_empty()),
+        "unexpected blank line in {b_texts:?}"
+    );
+
+    // char_at_pos handles tabs, wide CJK/VS16, and soft-wrapped rows.
+    let tabbed = wrap_editor_text("\tabc", 10);
+    assert_eq!(tabbed.char_at_pos(0, 0), 0);
+    assert_eq!(tabbed.char_at_pos(0, 4), 1);
+    assert_eq!(tabbed.char_at_pos(0, 6), 3);
+
+    let wide = wrap_editor_text("ab⚠️cd", 10);
+    assert_eq!(wide.char_at_pos(0, 0), 0);
+    assert_eq!(wide.char_at_pos(0, 2), 2);
+    assert_eq!(wide.char_at_pos(0, 4), 4);
+}

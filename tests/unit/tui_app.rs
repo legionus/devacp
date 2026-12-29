@@ -4119,3 +4119,98 @@ fn correlation_maps_and_sets_evict_fifo_instead_of_clearing_all() {
     assert!(!app.counted_loop_ids.insert("l-256".into()));
     assert!(app.counted_loop_ids.insert("l-0".into()));
 }
+
+#[test]
+fn stash_preserves_pasted_chunks_without_id_collision_and_mutations_prune_unused() {
+    let (_tmp, mut app) = crate::test_support::make_minimal_app();
+
+    let big1 = "l1\nl2\nl3\nl4\nl5\nl6";
+    app.insert_pasted_text(big1);
+    assert_eq!(app.input, "[Pasted #1 +6L]");
+    assert_eq!(app.pasted_chunks.len(), 1);
+
+    // Stash prompt with pasted chunk, then insert a new chip in fresh draft.
+    assert!(app.stash_or_restore_prompt());
+    assert!(app.input.is_empty());
+    assert!(app.pasted_chunks.is_empty());
+    assert_eq!(app.next_paste_id, 1);
+
+    let big2 = "a\nb\nc\nd\ne\nf";
+    app.insert_pasted_text(big2);
+    assert_eq!(app.input, "[Pasted #1 +6L]");
+
+    // Swap back: restored chunk keeps #1 and next_paste_id syncs to 2 so a new paste won't collide.
+    assert!(app.stash_or_restore_prompt());
+    assert_eq!(app.input, "[Pasted #1 +6L]");
+    assert_eq!(app.pasted_chunks.len(), 1);
+    assert_eq!(app.next_paste_id, 2);
+
+    let big3 = "x\ny\nz\nw\nq\nr";
+    app.insert_pasted_text(big3);
+    assert_eq!(app.input, "[Pasted #1 +6L][Pasted #2 +6L]");
+    assert_eq!(
+        expand_pasted_chunks(&app.input, &app.pasted_chunks),
+        format!("{big1}{big3}")
+    );
+
+    // History replacement prunes unused pasted chunks.
+    app.input_history.push("plain history".into());
+    app.history_up();
+    assert_eq!(app.input, "plain history");
+    assert!(app.pasted_chunks.is_empty());
+    assert_eq!(app.next_paste_id, 1);
+
+    // Popping a queued prompt prunes unused pasted chunks.
+    app.insert_pasted_text(big1);
+    assert_eq!(app.pasted_chunks.len(), 1);
+    app.enqueue_prompt("queued".into());
+    assert!(app.pop_queued_prompt_back_into_input());
+    assert_eq!(app.input, "queued");
+    assert!(app.pasted_chunks.is_empty());
+
+    // delete_char breaking a chip token prunes it.
+    app.input.clear();
+    app.cursor_chars = 0;
+    app.insert_pasted_text(big1);
+    app.cursor_chars = 0;
+    app.delete_char();
+    assert!(app.pasted_chunks.is_empty());
+}
+
+#[test]
+fn text_buffer_moves_deletes_and_transposes_extended_graphemes() {
+    use crate::rc::commands::CommandId;
+    use crate::tui::app::text_buffer::{KillBuffer, TextBuffer, TextEditOptions};
+
+    let mut kb = KillBuffer::default();
+    let opts = TextEditOptions {
+        multiline: true,
+        max_bytes: None,
+    };
+
+    // Combining accent ("e\u{0301}") moves, deletes, and backspaces as one grapheme.
+    let mut buf = TextBuffer::new("ae\u{0301}b".into());
+    assert_eq!(buf.cursor_chars, 4);
+    buf.move_left();
+    assert_eq!(buf.cursor_chars, 3);
+    buf.move_left();
+    assert_eq!(buf.cursor_chars, 1);
+    buf.move_right();
+    assert_eq!(buf.cursor_chars, 3);
+    buf.backspace();
+    assert_eq!(buf.text, "ab");
+    assert_eq!(buf.cursor_chars, 1);
+
+    // Forward delete removes full ZWJ emoji sequence.
+    let mut zwj = TextBuffer::new("x👨‍👩‍👧‍👦y".into());
+    zwj.cursor_chars = 1;
+    zwj.delete_char();
+    assert_eq!(zwj.text, "xy");
+    assert_eq!(zwj.cursor_chars, 1);
+
+    // TransposeChars swaps whole grapheme clusters ("e\u{0301}" and "⚠️").
+    let mut tr = TextBuffer::new("e\u{0301}⚠️".into());
+    let outcome = tr.apply_edit(&mut kb, CommandId::TransposeChars, opts);
+    assert!(outcome.changed);
+    assert_eq!(tr.text, "⚠️e\u{0301}");
+}
