@@ -12,7 +12,7 @@ use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest, McpPermissionGat
 use crate::sandbox::{ExecOutput, SandboxExecUser, SandboxSession};
 use crate::sanitize::sanitize_terminal_text;
 use crate::sessions::{SandboxJobOutputRecord, SessionStore, unix_now, write_job_output_files};
-use crate::util::random_hex;
+use crate::util::{random_hex, truncate_utf8_bytes};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -29,6 +29,55 @@ pub(crate) const FINISHED_JOB_HISTORY: usize = 10;
 pub(crate) const MAX_INLINE_OUTPUT_BYTES: usize = 8 * 1024;
 /// Maximum combined sanitized lines kept fully inline in `sandbox_exec` / `sandbox_job_status`.
 pub(crate) const MAX_INLINE_OUTPUT_LINES: usize = 120;
+/// Leading lines retained in inline previews and compacted persisted job records.
+pub(crate) const INLINE_HEAD_LINES: usize = 20;
+/// Trailing lines retained in inline previews and compacted persisted job records.
+pub(crate) const INLINE_TAIL_LINES: usize = 80;
+/// Maximum byte length of a single line in inline previews and compacted job records.
+pub(crate) const INLINE_MAX_LINE_BYTES: usize = 400;
+
+/// Truncate a single line exceeding [`INLINE_MAX_LINE_BYTES`] with a byte-count marker.
+pub(crate) fn format_preview_line(line: &str) -> String {
+    if line.len() <= INLINE_MAX_LINE_BYTES {
+        line.to_string()
+    } else {
+        let head = truncate_utf8_bytes(line, INLINE_MAX_LINE_BYTES);
+        format!("{head} ... [line truncated: {} bytes]", line.len())
+    }
+}
+
+/// Sanitize and compact a persisted job stream to at most
+/// [`INLINE_HEAD_LINES`] + [`INLINE_TAIL_LINES`] bounded lines so multi-MiB
+/// buffers are released from memory immediately after persistence.
+///
+/// Returns `(compacted_preview, had_long_lines)`.
+pub(crate) fn compact_stream_for_memory(raw: &str) -> (String, bool) {
+    let clean = sanitize_terminal_text(raw);
+    let lines: Vec<&str> = clean.lines().collect();
+    let total_lines = lines.len();
+    let had_long_lines = lines.iter().any(|l| l.len() > INLINE_MAX_LINE_BYTES);
+    if total_lines <= INLINE_HEAD_LINES + INLINE_TAIL_LINES && !had_long_lines {
+        return (clean.trim_end().to_string(), false);
+    }
+
+    let head_count = INLINE_HEAD_LINES.min(total_lines);
+    let tail_count = INLINE_TAIL_LINES.min(total_lines.saturating_sub(head_count));
+    let tail_start = total_lines.saturating_sub(tail_count);
+    let mut out = String::new();
+    for (idx, line) in lines
+        .iter()
+        .take(head_count)
+        .chain(lines.iter().skip(tail_start))
+        .enumerate()
+    {
+        if idx > 0 {
+            out.push('\n');
+        }
+        out.push_str(&format_preview_line(line));
+    }
+    out.shrink_to_fit();
+    (out, had_long_lines)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SandboxJobState {
@@ -76,6 +125,8 @@ pub(crate) struct SavedJobOutputMeta {
     pub stderr_bytes: usize,
     pub stdout_lines: usize,
     pub stderr_lines: usize,
+    pub stdout_had_long_lines: bool,
+    pub stderr_had_long_lines: bool,
 }
 
 /// Optional persistence target passed to a background sandbox job.
@@ -299,7 +350,46 @@ impl SandboxJobRegistry {
     }
 
     /// List running/pending jobs (sorted by id) followed by recent finished
+    /// jobs in reverse chronological order without cloning `stdout`/`stderr`.
+    pub(crate) async fn list_summaries(&self) -> Vec<(String, JobSummary)> {
+        let inner = self.inner.lock().await;
+        let to_summary = |record: &JobRecord| JobSummary {
+            state: record.state,
+            elapsed: record
+                .finished_elapsed
+                .unwrap_or_else(|| record.started_at.elapsed()),
+            run_as: record.run_as,
+            argv: record.argv.clone(),
+            exit_code: match &record.outcome {
+                Some(SandboxJobOutcome::Output { output, .. }) => output.exit_code,
+                _ => None,
+            },
+        };
+        let mut active: Vec<(String, JobSummary)> = inner
+            .running
+            .iter()
+            .map(|(id, rec)| (id.clone(), to_summary(rec)))
+            .collect();
+        active.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut finished: Vec<(String, JobSummary)> = inner
+            .finished_order
+            .iter()
+            .rev()
+            .filter_map(|id| {
+                inner
+                    .finished
+                    .get(id)
+                    .map(|rec| (id.clone(), to_summary(rec)))
+            })
+            .collect();
+        active.append(&mut finished);
+        active
+    }
+
+    /// List running/pending jobs (sorted by id) followed by recent finished
     /// jobs in reverse chronological order.
+    #[cfg(test)]
     pub(crate) async fn list_snapshots(&self) -> Vec<(String, JobSnapshot)> {
         let inner = self.inner.lock().await;
         let mut active: Vec<(String, JobSnapshot)> = inner
@@ -532,6 +622,16 @@ fn push_finished(inner: &mut Inner, id: String, record: JobRecord) {
     }
 }
 
+/// Lightweight summary of a job record without cloning captured output buffers.
+#[derive(Debug, Clone)]
+pub(crate) struct JobSummary {
+    pub state: SandboxJobState,
+    pub elapsed: Duration,
+    pub run_as: SandboxExecUser,
+    pub argv: Vec<String>,
+    pub exit_code: Option<i32>,
+}
+
 /// Read-only view of a job record safe to hand across task boundaries.
 #[derive(Debug, Clone)]
 pub(crate) struct JobSnapshot {
@@ -558,9 +658,17 @@ async fn run_job(
     let mut guard = session.lock().await;
     started.store(true, Ordering::Release);
     match guard.exec(req).await {
-        Ok(output) => {
+        Ok(mut output) => {
             drop(guard);
-            let saved = maybe_persist_job_output(&job_id, &spec, &output).await;
+            let mut saved = maybe_persist_job_output(&job_id, &spec, &output).await;
+            if let Some(meta) = saved.as_mut() {
+                let (stdout_preview, stdout_long) = compact_stream_for_memory(&output.stdout);
+                let (stderr_preview, stderr_long) = compact_stream_for_memory(&output.stderr);
+                output.stdout = stdout_preview;
+                output.stderr = stderr_preview;
+                meta.stdout_had_long_lines = stdout_long;
+                meta.stderr_had_long_lines = stderr_long;
+            }
             SandboxJobOutcome::Output { output, saved }
         }
         Err(e) => SandboxJobOutcome::Error(format!("{e:#}")),
@@ -592,6 +700,8 @@ async fn maybe_persist_job_output(
         stderr_bytes,
         stdout_lines,
         stderr_lines,
+        stdout_had_long_lines: false,
+        stderr_had_long_lines: false,
     };
     let argv_json = serde_json::to_string(&spec.argv).unwrap_or_else(|_| "[]".to_string());
     let rec = SandboxJobOutputRecord {

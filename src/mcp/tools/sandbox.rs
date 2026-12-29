@@ -12,8 +12,9 @@ use crate::mcp::gate::{
 };
 use crate::sandbox::SandboxExecUser;
 use crate::sandbox::jobs::{
-    CancelJobOutcome, JobOutputPersistConfig, MAX_INLINE_OUTPUT_BYTES, SandboxJobSpec,
-    SandboxJobState,
+    CancelJobOutcome, INLINE_HEAD_LINES, INLINE_MAX_LINE_BYTES, INLINE_TAIL_LINES,
+    JobOutputPersistConfig, MAX_INLINE_OUTPUT_BYTES, SandboxJobSpec, SandboxJobState,
+    format_preview_line,
 };
 use crate::sanitize::sanitize_terminal_text;
 use crate::sessions::{
@@ -23,13 +24,10 @@ use crate::sessions::{
 use crate::tool_display::{
     DisplayTone, MAX_DISPLAY_STREAM_LINES, ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
 };
-use crate::util::{format_bytes, format_duration_compact, truncate_utf8_bytes};
+use crate::util::{format_bytes, format_duration_compact};
 use crate::validate::validate_no_control_chars;
 
 const MAX_SANDBOX_EXEC_OUTPUT_BYTES: usize = MAX_JOB_OUTPUT_CAPTURE_BYTES;
-const INLINE_HEAD_LINES: usize = 20;
-const INLINE_TAIL_LINES: usize = 80;
-const INLINE_MAX_LINE_BYTES: usize = 400;
 const MAX_JOB_OUTPUT_QUERY_CHARS: usize = 256;
 /// Safety-net upper bound for `sandbox_exec timeout_sec`. The default stays 120s;
 /// long compilations are expected to run as background jobs polled via
@@ -168,81 +166,123 @@ pub(crate) struct SandboxJobArgs {
     pub context_lines: Option<usize>,
 }
 
-fn format_preview_line(line: &str) -> String {
-    if line.len() <= INLINE_MAX_LINE_BYTES {
-        line.to_string()
+struct StreamPreviewSpec<'a> {
+    clean: &'a str,
+    stream_name: &'a str,
+    output_id: Option<&'a str>,
+    orig_total_lines: usize,
+    orig_total_bytes: usize,
+    had_long_lines: bool,
+    pre_compacted: bool,
+}
+
+fn push_preview_line(out: &mut String, line: &str, pre_compacted: bool) {
+    if pre_compacted {
+        out.push_str(line);
     } else {
-        let head = truncate_utf8_bytes(line, INLINE_MAX_LINE_BYTES);
-        format!("{head} ... [line truncated: {} bytes]", line.len())
+        out.push_str(&format_preview_line(line));
     }
 }
 
-fn format_stream_preview(clean: &str, stream_name: &str, output_id: &str) -> String {
-    let lines: Vec<&str> = clean.lines().collect();
-    let total_lines = lines.len();
-    let max_preview_lines = INLINE_HEAD_LINES + INLINE_TAIL_LINES;
-    let long_single_lines = lines.iter().any(|l| l.len() > INLINE_MAX_LINE_BYTES);
+fn preview_footer(
+    first_key: &'static str,
+    first_val: String,
+    stream_name: &str,
+    output_id: Option<&str>,
+) -> String {
+    let mut pairs = vec![(first_key, first_val), ("stream", stream_name.to_string())];
+    if let Some(id) = output_id {
+        pairs.push(("output_id", id.to_string()));
+    }
+    format_truncation_footer(&pairs)
+}
 
-    if total_lines <= max_preview_lines && clean.len() <= MAX_INLINE_OUTPUT_BYTES / 2 {
-        if !long_single_lines {
-            return clean.trim_end().to_string();
+fn format_stream_preview(spec: StreamPreviewSpec<'_>) -> String {
+    let lines: Vec<&str> = spec.clean.lines().collect();
+    let max_preview_lines = INLINE_HEAD_LINES + INLINE_TAIL_LINES;
+
+    let mut out = if spec.orig_total_lines <= max_preview_lines
+        && spec.orig_total_bytes <= MAX_INLINE_OUTPUT_BYTES / 2
+    {
+        if !spec.had_long_lines {
+            return spec.clean.trim_end().to_string();
         }
-        let mut out = String::new();
+        let mut buf = String::new();
         for (idx, line) in lines.iter().enumerate() {
             if idx > 0 {
-                out.push('\n');
+                buf.push('\n');
             }
-            out.push_str(&format_preview_line(line));
+            push_preview_line(&mut buf, line, spec.pre_compacted);
         }
         let _ = write!(
-            out,
+            buf,
             "\n{}",
-            format_truncation_footer(&[
-                ("reason", "long_lines".to_string()),
-                ("stream", stream_name.to_string()),
-                ("output_id", output_id.to_string()),
-            ])
+            preview_footer(
+                "reason",
+                "long_lines".to_string(),
+                spec.stream_name,
+                spec.output_id
+            )
         );
-        return out;
-    }
+        buf
+    } else {
+        let mut buf = String::new();
+        let head_count = INLINE_HEAD_LINES
+            .min(spec.orig_total_lines)
+            .min(lines.len());
+        for (idx, line) in lines.iter().take(head_count).enumerate() {
+            if idx > 0 {
+                buf.push('\n');
+            }
+            push_preview_line(&mut buf, line, spec.pre_compacted);
+        }
+        let tail_count = INLINE_TAIL_LINES
+            .min(spec.orig_total_lines.saturating_sub(head_count))
+            .min(lines.len().saturating_sub(head_count));
+        let omitted = spec
+            .orig_total_lines
+            .saturating_sub(head_count.saturating_add(tail_count));
+        let tail_start = lines.len().saturating_sub(tail_count);
+        if omitted > 0 {
+            let _ = write!(
+                buf,
+                "\n{}",
+                preview_footer(
+                    "omitted",
+                    omitted.to_string(),
+                    spec.stream_name,
+                    spec.output_id
+                )
+            );
+        } else if spec.had_long_lines {
+            let _ = write!(
+                buf,
+                "\n{}",
+                preview_footer(
+                    "reason",
+                    "long_lines".to_string(),
+                    spec.stream_name,
+                    spec.output_id
+                )
+            );
+        }
+        for line in lines.iter().skip(tail_start) {
+            if !buf.is_empty() {
+                buf.push('\n');
+            }
+            push_preview_line(&mut buf, line, spec.pre_compacted);
+        }
+        buf
+    };
 
-    let mut out = String::new();
-    let head_count = INLINE_HEAD_LINES.min(total_lines);
-    for (idx, line) in lines.iter().take(head_count).enumerate() {
-        if idx > 0 {
-            out.push('\n');
-        }
-        out.push_str(&format_preview_line(line));
-    }
-    let tail_count = INLINE_TAIL_LINES.min(total_lines.saturating_sub(head_count));
-    let tail_start = total_lines.saturating_sub(tail_count);
-    let omitted = tail_start.saturating_sub(head_count);
-    if omitted > 0 {
-        let _ = write!(
+    // Guard the non-persisted fallback so even 100 moderately long lines stay within budget.
+    if spec.output_id.is_none() && out.len() > MAX_INLINE_OUTPUT_BYTES {
+        out = truncate_output_with_flag(
             out,
-            "\n{}",
-            format_truncation_footer(&[
-                ("omitted", omitted.to_string()),
-                ("stream", stream_name.to_string()),
-                ("output_id", output_id.to_string()),
-            ])
-        );
-    } else if long_single_lines {
-        let _ = write!(
-            out,
-            "\n{}",
-            format_truncation_footer(&[
-                ("reason", "long_lines".to_string()),
-                ("stream", stream_name.to_string()),
-                ("output_id", output_id.to_string()),
-            ])
-        );
-    }
-    for line in lines.iter().skip(tail_start) {
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(&format_preview_line(line));
+            INLINE_HEAD_LINES + INLINE_TAIL_LINES + 1,
+            MAX_INLINE_OUTPUT_BYTES,
+        )
+        .0;
     }
     out
 }
@@ -330,25 +370,40 @@ fn format_sandbox_job_snapshot(
                     "argv={:?} | elapsed={elapsed_str} | exit={exit_str} | timed_out={} | truncated={}{output_id_suffix}",
                     snap.argv, out.timed_out, out.truncated
                 );
-                let clean_stdout = sanitize_terminal_text(&out.stdout);
-                let clean_stderr = sanitize_terminal_text(&out.stderr);
-                stdout_lines = bounded_stream_tail(&clean_stdout);
-                stderr_lines = bounded_stream_tail(&clean_stderr);
                 if let Some(meta) = saved {
-                    if !clean_stdout.trim().is_empty() {
+                    // Persisted outputs are already sanitized and compacted in `run_job`.
+                    stdout_lines = bounded_stream_tail(&out.stdout);
+                    stderr_lines = bounded_stream_tail(&out.stderr);
+                    if !out.stdout.trim().is_empty() {
                         let _ = writeln!(
                             resp,
                             "\n{}\n{}",
                             format_section_header("stdout"),
-                            format_stream_preview(&clean_stdout, "stdout", &meta.output_id)
+                            format_stream_preview(StreamPreviewSpec {
+                                clean: &out.stdout,
+                                stream_name: "stdout",
+                                output_id: Some(&meta.output_id),
+                                orig_total_lines: meta.stdout_lines,
+                                orig_total_bytes: meta.stdout_bytes,
+                                had_long_lines: meta.stdout_had_long_lines,
+                                pre_compacted: true,
+                            })
                         );
                     }
-                    if !clean_stderr.trim().is_empty() {
+                    if !out.stderr.trim().is_empty() {
                         let _ = writeln!(
                             resp,
                             "\n{}\n{}",
                             format_section_header("stderr"),
-                            format_stream_preview(&clean_stderr, "stderr", &meta.output_id)
+                            format_stream_preview(StreamPreviewSpec {
+                                clean: &out.stderr,
+                                stream_name: "stderr",
+                                output_id: Some(&meta.output_id),
+                                orig_total_lines: meta.stderr_lines,
+                                orig_total_bytes: meta.stderr_bytes,
+                                had_long_lines: meta.stderr_had_long_lines,
+                                pre_compacted: true,
+                            })
                         );
                     }
                     let _ = writeln!(
@@ -361,12 +416,26 @@ fn format_sandbox_job_snapshot(
                         format_bytes(meta.stderr_bytes as u64),
                     );
                 } else {
+                    let clean_stdout = sanitize_terminal_text(&out.stdout);
+                    let clean_stderr = sanitize_terminal_text(&out.stderr);
+                    stdout_lines = bounded_stream_tail(&clean_stdout);
+                    stderr_lines = bounded_stream_tail(&clean_stderr);
                     if !clean_stdout.trim().is_empty() {
                         let _ = writeln!(
                             resp,
                             "\n{}\n{}",
                             format_section_header("stdout"),
-                            clean_stdout.trim_end()
+                            format_stream_preview(StreamPreviewSpec {
+                                clean: &clean_stdout,
+                                stream_name: "stdout",
+                                output_id: None,
+                                orig_total_lines: clean_stdout.lines().count(),
+                                orig_total_bytes: clean_stdout.len(),
+                                had_long_lines: clean_stdout
+                                    .lines()
+                                    .any(|l| l.len() > INLINE_MAX_LINE_BYTES),
+                                pre_compacted: false,
+                            })
                         );
                     }
                     if !clean_stderr.trim().is_empty() {
@@ -374,7 +443,17 @@ fn format_sandbox_job_snapshot(
                             resp,
                             "\n{}\n{}",
                             format_section_header("stderr"),
-                            clean_stderr.trim_end()
+                            format_stream_preview(StreamPreviewSpec {
+                                clean: &clean_stderr,
+                                stream_name: "stderr",
+                                output_id: None,
+                                orig_total_lines: clean_stderr.lines().count(),
+                                orig_total_bytes: clean_stderr.len(),
+                                had_long_lines: clean_stderr
+                                    .lines()
+                                    .any(|l| l.len() > INLINE_MAX_LINE_BYTES),
+                                pre_compacted: false,
+                            })
                         );
                     }
                 }
@@ -555,34 +634,32 @@ impl ToolRegistry {
             }
         }
 
-        let snapshots = jobs.list_snapshots().await;
+        let summaries = jobs.list_summaries().await;
         let _ = writeln!(
             out,
             "\n{}",
-            format_section_header(&format!("jobs ({})", snapshots.len()))
+            format_section_header(&format!("jobs ({})", summaries.len()))
         );
-        if snapshots.is_empty() {
+        if summaries.is_empty() {
             let _ = writeln!(out, "{EMPTY_OUTPUT}");
         } else {
-            for (job_id, snap) in &snapshots {
-                let (_, _, cmd_preview) = format_sandbox_exec_preview(&snap.argv);
+            for (job_id, summary) in &summaries {
+                let (_, _, cmd_preview) = format_sandbox_exec_preview(&summary.argv);
                 let cmd_line = truncate_chars(&sanitize_single_line(&cmd_preview), 100);
-                let exit_part = match &snap.outcome {
-                    Some(crate::sandbox::jobs::SandboxJobOutcome::Output { output: o, .. }) => {
-                        let code = o
-                            .exit_code
-                            .map(|c| c.to_string())
-                            .unwrap_or_else(|| "-".to_string());
-                        format!(" | exit={code}")
-                    }
-                    _ => String::new(),
+                let exit_part = if summary.state == SandboxJobState::Finished {
+                    summary
+                        .exit_code
+                        .map(|c| format!(" | exit={c}"))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
                 };
                 let _ = writeln!(
                     out,
                     "- {job_id} | run_as={} | status={}{exit_part} | elapsed={} | {cmd_line}",
-                    snap.run_as.as_str(),
-                    snap.state.as_str(),
-                    format_duration_compact(snap.elapsed)
+                    summary.run_as.as_str(),
+                    summary.state.as_str(),
+                    format_duration_compact(summary.elapsed)
                 );
             }
         }
@@ -590,8 +667,8 @@ impl ToolRegistry {
         let badge_text = format!(
             "{} · {} {}",
             live_state.as_str(),
-            snapshots.len(),
-            if snapshots.len() == 1 { "job" } else { "jobs" }
+            summaries.len(),
+            if summaries.len() == 1 { "job" } else { "jobs" }
         );
         Ok(ToolExecOutput::simple(
             out,
