@@ -16,7 +16,50 @@ use crate::tui::app::{
     ElicitationModalState, ElicitationUrlState, FormFieldInput, FormFocus,
 };
 use crate::tui::picker_filter::PickerFilter;
+use crate::tui::text_width::grapheme_width;
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+fn scroll_u16(scroll: usize) -> u16 {
+    u16::try_from(scroll).unwrap_or(u16::MAX)
+}
+
+fn truncate_graphemes_to_width(s: &str, max_width: usize) -> String {
+    if display_width(s) <= max_width {
+        return s.to_string();
+    }
+    if max_width == 0 {
+        return String::new();
+    }
+    let ellipsis = "…";
+    let ellipsis_w = display_width(ellipsis);
+    if max_width <= ellipsis_w {
+        let mut out = String::new();
+        let mut used = 0usize;
+        for g in s.graphemes(true) {
+            let gw = grapheme_width(g);
+            if used + gw > max_width {
+                break;
+            }
+            out.push_str(g);
+            used += gw;
+        }
+        return out;
+    }
+    let budget = max_width - ellipsis_w;
+    let mut out = String::new();
+    let mut used = 0usize;
+    for g in s.graphemes(true) {
+        let gw = grapheme_width(g);
+        if used + gw > budget {
+            break;
+        }
+        out.push_str(g);
+        used += gw;
+    }
+    out.push_str(ellipsis);
+    out
+}
 
 const DEFAULT_TEXT_VIEWER_CONTROLS: &str = "y=copy, j/k/PgUp/PgDn=scroll, Esc/Enter/q=close";
 
@@ -36,13 +79,13 @@ fn render_text_viewer_modal(
     area: Rect,
     app: &AppState,
     spec: TextViewerSpec<'_>,
-) {
+) -> usize {
     let theme = &app.theme;
     let popup = popup_rect(app, spec.size_pct, area);
     let panel_title = format!(" {} ({}) ", sanitize_single_line(spec.title), spec.controls,);
     let inner = render_panel(frame, popup, theme, &panel_title, spec.accent);
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return spec.scroll;
     }
     let inner_w = inner.width as usize;
     let wrap_w = if inner.width > 12 {
@@ -76,7 +119,7 @@ fn render_text_viewer_modal(
         inner
     };
     frame.render_widget(
-        Paragraph::new(view_lines).scroll((clamped as u16, 0)),
+        Paragraph::new(view_lines).scroll((scroll_u16(clamped), 0)),
         text_area,
     );
     if has_scrollbar {
@@ -84,6 +127,7 @@ fn render_text_viewer_modal(
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
         frame.render_stateful_widget(scrollbar, inner, &mut sb_state);
     }
+    clamped
 }
 
 struct AuthDialogView<'a> {
@@ -98,7 +142,12 @@ struct AuthDialogView<'a> {
     scroll: usize,
 }
 
-fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthDialogView<'_>) {
+fn render_auth_dialog(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    view: AuthDialogView<'_>,
+) -> usize {
     let theme = &app.theme;
     let popup = popup_rect(app, (80, 68), area);
     let accent = theme.modal_permission.color();
@@ -111,7 +160,7 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
     };
     let inner = render_panel(frame, popup, theme, title, accent);
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return view.scroll;
     }
 
     let wrap_w = inner.width as usize;
@@ -141,7 +190,7 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
             )));
         }
         frame.render_widget(Paragraph::new(header_lines), inner);
-        return;
+        return view.scroll;
     }
 
     if let Some(method_id) = view.in_progress {
@@ -230,10 +279,10 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
         let max_scroll = log_lines.len().saturating_sub(log_area.height as usize);
         let clamped = view.scroll.min(max_scroll);
         frame.render_widget(
-            Paragraph::new(log_lines).scroll((clamped as u16, 0)),
+            Paragraph::new(log_lines).scroll((scroll_u16(clamped), 0)),
             log_area,
         );
-        return;
+        return clamped;
     }
 
     let list_h = (view.methods.len() as u16).clamp(1, 6);
@@ -296,6 +345,7 @@ fn render_auth_dialog(frame: &mut Frame, area: Rect, app: &AppState, view: AuthD
             .collect();
         frame.render_widget(Paragraph::new(log_lines), log_area);
     }
+    view.scroll
 }
 
 fn append_permission_locations(
@@ -534,7 +584,7 @@ fn render_permission_modal(
     app: &AppState,
     theme: &Theme,
     view: PermissionModalView<'_>,
-) -> Option<(u16, u16)> {
+) -> (Option<(u16, u16)>, usize) {
     let req = view.req;
     let popup = popup_rect(app, (80, 78), area);
     let perm_color = theme.modal_permission.color();
@@ -638,7 +688,7 @@ fn render_permission_modal(
     let max_scroll = wrapped_info.len().saturating_sub(info_area.height as usize);
     let clamped = view.scroll.min(max_scroll);
     frame.render_widget(
-        Paragraph::new(wrapped_info).scroll((u16::try_from(clamped).unwrap_or(u16::MAX), 0)),
+        Paragraph::new(wrapped_info).scroll((scroll_u16(clamped), 0)),
         text_area,
     );
     if has_scrollbar {
@@ -698,7 +748,7 @@ fn render_permission_modal(
         let max_x = opts_area.x + opts_area.width.saturating_sub(1);
         let cx = (opts_area.x + 2 + display_width(&before_cursor) as u16).min(max_x);
         let cy = (opts_area.y + 1).min(opts_area.y + opts_area.height.saturating_sub(1));
-        Some((cx, cy))
+        (Some((cx, cy)), clamped)
     } else {
         let list_items: Vec<ListItem> = req
             .options
@@ -738,7 +788,7 @@ fn render_permission_modal(
             })
             .collect();
         frame.render_widget(List::new(list_items), opts_area);
-        None
+        (None, clamped)
     }
 }
 
@@ -1021,10 +1071,12 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
         }
         return;
     }
-    let theme = &app.theme;
-    let Some(modal) = &app.modal else { return };
+    let Some(mut modal) = app.modal.take() else {
+        return;
+    };
+    let theme = app.theme.clone();
     let mut modal_cursor: Option<(u16, u16)> = None;
-    match modal {
+    match &mut modal {
         ActiveModal::Permission {
             req,
             selected,
@@ -1033,11 +1085,11 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             is_acp,
             ..
         } => {
-            modal_cursor = render_permission_modal(
+            let (cur, clamped) = render_permission_modal(
                 frame,
                 area,
                 app,
-                theme,
+                &theme,
                 PermissionModalView {
                     req,
                     selected: *selected,
@@ -1046,9 +1098,13 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     is_acp: *is_acp,
                 },
             );
+            modal_cursor = cur;
+            *scroll = clamped;
         }
         ActiveModal::Elicitation(state) => {
-            modal_cursor = render_elicitation_modal(frame, area, app, state);
+            let (cur, clamped) = render_elicitation_modal(frame, area, app, state);
+            modal_cursor = cur;
+            state.scroll = clamped;
         }
         ActiveModal::ModePicker { filter } => {
             let items: Vec<TaggedPickerRow<'_>> = app
@@ -1084,7 +1140,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 },
                 filter,
                 &items,
-                theme,
+                &theme,
             );
         }
         ActiveModal::ModelPicker { filter } => {
@@ -1124,7 +1180,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 },
                 filter,
                 &items,
-                theme,
+                &theme,
             );
         }
         ActiveModal::ConfigPicker(state) => {
@@ -1174,7 +1230,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 },
                 filter,
                 &items,
-                theme,
+                &theme,
             );
         }
         ActiveModal::AgentBuild(state) => {
@@ -1210,7 +1266,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 },
                 filter,
                 &items,
-                theme,
+                &theme,
             );
         }
         ActiveModal::RefsPicker { filter } => {
@@ -1225,19 +1281,17 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 .max()
                 .unwrap_or(0)
                 .min(inner_width.saturating_sub(12));
-            // The selected *original* index, derived from the filter mapping.
-            let sel_orig = filter.selected_original().unwrap_or(0);
-            let rows: Vec<Row> = app
-                .ref_options
+            let rows: Vec<Row> = filter
+                .matches
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| filter.matches.contains(i))
-                .map(|(orig_i, r)| {
+                .filter_map(|(vis_i, &orig_i)| app.ref_options.get(orig_i).map(|r| (vis_i, r)))
+                .map(|(vis_i, r)| {
                     // Cell styles are applied over the row style during
                     // rendering, so the selected row must use the selection
                     // foreground for its cells to stay readable on the accent
                     // background.
-                    let is_sel = orig_i == sel_orig;
+                    let is_sel = vis_i == filter.selected;
                     let name_style = if is_sel {
                         fg_style(theme.modal_selected_fg.color())
                             .bg(theme.modal_model.color())
@@ -1285,7 +1339,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 },
                 rows,
                 &[Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
-                theme,
+                &theme,
             );
         }
         ActiveModal::FolderPicker { filter } => {
@@ -1302,38 +1356,26 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     }
                 })
                 .sum();
-            // The selected *original* index, derived from the filter mapping.
-            let _sel_orig = filter.selected_original().unwrap_or(0);
             let mut rows: Vec<String> = Vec::new();
-            if filter.matches.contains(&0) {
-                rows.push(format!(
-                    "{} All repositories ({total})",
-                    if app.index.selected_folder == 0 {
-                        "*"
-                    } else {
-                        " "
-                    }
-                ));
-            }
-            for (i, folder) in app.index.folders.iter().enumerate() {
-                let orig_idx = i + 1;
-                if !filter.matches.contains(&orig_idx) {
-                    continue;
-                }
+            for &orig_idx in &filter.matches {
                 let mark = if app.index.selected_folder == orig_idx {
                     "*"
                 } else {
                     " "
                 };
-                let count = if is_mem {
-                    folder.memory_count
-                } else {
-                    folder.session_count
-                };
-                rows.push(format!(
-                    "{mark} {} ({count}) — {}",
-                    folder.repo_name, folder.repo_root
-                ));
+                if orig_idx == 0 {
+                    rows.push(format!("{mark} All repositories ({total})"));
+                } else if let Some(folder) = app.index.folders.get(orig_idx - 1) {
+                    let count = if is_mem {
+                        folder.memory_count
+                    } else {
+                        folder.session_count
+                    };
+                    rows.push(format!(
+                        "{mark} {} ({count}) — {}",
+                        folder.repo_name, folder.repo_root
+                    ));
+                }
             }
             render_picker_modal(
                 frame,
@@ -1347,7 +1389,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     empty_message: "No repositories found.",
                 },
                 rows,
-                theme,
+                &theme,
             );
         }
         ActiveModal::MemoryViewer { entry, scroll } => {
@@ -1356,7 +1398,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             let inner = render_panel(
                 frame,
                 popup,
-                theme,
+                &theme,
                 &format!(
                     " Memory: {} ({} | e=edit, j/k/PgUp/PgDn=scroll, Esc/q=close) ",
                     s.key, s.repo_name
@@ -1364,45 +1406,42 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 theme.modal_model.color(),
             );
 
-            if inner.width == 0 || inner.height == 0 {
-                return;
+            if inner.width > 0 && inner.height > 0 {
+                let tags_str = if s.tags.is_empty() {
+                    "-".to_string()
+                } else {
+                    s.tags.join(", ")
+                };
+                let mut view_lines: Vec<Line<'static>> = vec![
+                    Line::from(Span::styled(
+                        format!(
+                            "Title: {} | Source: {} ({}) | Updated: {} | Tags: {}",
+                            s.display_title(),
+                            s.source.as_str(),
+                            s.agent,
+                            format_unix_datetime(s.updated_ts),
+                            tags_str
+                        ),
+                        fg_style(theme.ui_muted.color()),
+                    )),
+                    Line::from(Span::styled(
+                        "─".repeat(inner.width as usize),
+                        fg_style(theme.ui_divider.color()),
+                    )),
+                ];
+                let md_width = inner.width.saturating_sub(3).max(10) as usize;
+                render_markdown_lines(&entry.content, md_width, &theme, &mut view_lines);
+                let max_scroll = view_lines.len().saturating_sub(inner.height as usize);
+                let clamped_scroll = (*scroll).min(max_scroll);
+                *scroll = clamped_scroll;
+                frame.render_widget(
+                    Paragraph::new(view_lines).scroll((scroll_u16(clamped_scroll), 0)),
+                    inner,
+                );
             }
-            let tags_str = if s.tags.is_empty() {
-                "-".to_string()
-            } else {
-                s.tags.join(", ")
-            };
-            let mut view_lines: Vec<Line<'static>> = vec![
-                Line::from(Span::styled(
-                    format!(
-                        "Title: {} | Source: {} ({}) | Updated: {} | Tags: {}",
-                        s.display_title(),
-                        s.source.as_str(),
-                        s.agent,
-                        format_unix_datetime(s.updated_ts),
-                        tags_str
-                    ),
-                    fg_style(theme.ui_muted.color()),
-                )),
-                Line::from(Span::styled(
-                    "─".repeat(inner.width as usize),
-                    fg_style(theme.ui_divider.color()),
-                )),
-            ];
-            let md_width = inner.width.saturating_sub(3).max(10) as usize;
-            render_markdown_lines(&entry.content, md_width, theme, &mut view_lines);
-            let max_scroll = view_lines.len().saturating_sub(inner.height as usize);
-            let clamped_scroll = (*scroll).min(max_scroll);
-            frame.render_widget(
-                Paragraph::new(view_lines).scroll((clamped_scroll as u16, 0)),
-                inner,
-            );
         }
         ActiveModal::MemoryEditor(ed) => {
-            if let Some(pos) = render_memory_editor(frame, area, app, ed) {
-                frame.set_cursor_position((pos.0, pos.1));
-                app.cursor_pos = Some(pos);
-            }
+            modal_cursor = render_memory_editor(frame, area, app, ed);
         }
         ActiveModal::ErrorDialog {
             title,
@@ -1410,7 +1449,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             details,
             scroll,
         } => {
-            render_text_viewer_modal(
+            *scroll = render_text_viewer_modal(
                 frame,
                 area,
                 app,
@@ -1431,7 +1470,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             message,
             scroll,
         } => {
-            render_text_viewer_modal(
+            *scroll = render_text_viewer_modal(
                 frame,
                 area,
                 app,
@@ -1453,7 +1492,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             body,
             scroll,
         } => {
-            render_text_viewer_modal(
+            *scroll = render_text_viewer_modal(
                 frame,
                 area,
                 app,
@@ -1473,10 +1512,10 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             selected_plan,
             scroll,
         } => {
-            render_plan_viewer_modal(frame, area, app, *selected_plan, *scroll);
+            *scroll = render_plan_viewer_modal(frame, area, app, *selected_plan, *scroll);
         }
         ActiveModal::ContextViewer { scroll } => {
-            render_context_viewer_modal(frame, area, app, *scroll);
+            *scroll = render_context_viewer_modal(frame, area, app, *scroll);
         }
         ActiveModal::PermissionsPicker {
             rules,
@@ -1499,7 +1538,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
             empty_message,
             scroll,
         } => {
-            render_auth_dialog(
+            *scroll = render_auth_dialog(
                 frame,
                 area,
                 app,
@@ -1521,6 +1560,7 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
         }
         ActiveModal::Help => {}
     }
+    app.modal = Some(modal);
     if let Some(pos) = modal_cursor {
         frame.set_cursor_position(pos);
         app.cursor_pos = Some(pos);
@@ -1644,14 +1684,14 @@ fn render_elicitation_modal(
     area: Rect,
     app: &AppState,
     state: &ElicitationModalState,
-) -> Option<(u16, u16)> {
+) -> (Option<(u16, u16)>, usize) {
     match &state.kind {
         ElicitationModalKind::Form(form) => {
             render_elicitation_form_modal(frame, area, app, state, form)
         }
         ElicitationModalKind::Url(url_state) => {
-            render_elicitation_url_modal(frame, area, app, state, url_state);
-            None
+            let clamped = render_elicitation_url_modal(frame, area, app, state, url_state);
+            (None, clamped)
         }
     }
 }
@@ -1702,25 +1742,25 @@ fn build_elicitation_form_rows(
                 let prompt_prefix = if focused { "  > " } else { "    " };
                 let input_w = wrap_w.saturating_sub(4).max(1);
                 let before_cursor: String = buf.text.chars().take(buf.cursor_chars).collect();
-                let cursor_w = unicode_width::UnicodeWidthStr::width(before_cursor.as_str());
+                let cursor_w = display_width(&before_cursor);
                 let scroll_x = cursor_w.saturating_sub(input_w.saturating_sub(1));
-                let visible_slice: String = {
+                let (visible_slice, skipped_w): (String, usize) = {
                     let mut skipped = 0usize;
                     let mut out = String::new();
                     let mut used = 0usize;
-                    for ch in buf.text.chars() {
-                        let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                    for g in buf.text.graphemes(true) {
+                        let gw = grapheme_width(g);
                         if skipped < scroll_x {
-                            skipped += cw;
+                            skipped += gw;
                             continue;
                         }
-                        if used + cw > input_w {
+                        if used + gw > input_w {
                             break;
                         }
-                        out.push(ch);
-                        used += cw;
+                        out.push_str(g);
+                        used += gw;
                     }
-                    out
+                    (out, skipped)
                 };
                 let value_style = if focused {
                     fg_style(theme.ui_text.color()).add_modifier(Modifier::UNDERLINED)
@@ -1751,7 +1791,7 @@ fn build_elicitation_form_rows(
                     is_text_input: focused,
                     input_col_offset: 4,
                     text_len_to_cursor: cursor_w
-                        .saturating_sub(scroll_x)
+                        .saturating_sub(skipped_w)
                         .min(input_w.saturating_sub(1)),
                 });
             }
@@ -1886,7 +1926,7 @@ fn render_elicitation_form_modal(
     app: &AppState,
     state: &ElicitationModalState,
     form: &ElicitationFormState,
-) -> Option<(u16, u16)> {
+) -> (Option<(u16, u16)>, usize) {
     let theme = &app.theme;
     let accent = theme.modal_permission.color();
     let popup = popup_rect(app, (80, 78), area);
@@ -1901,7 +1941,7 @@ fn render_elicitation_form_modal(
     };
     let inner = render_panel(frame, popup, theme, &title, accent);
     if inner.width == 0 || inner.height == 0 {
-        return None;
+        return (None, state.scroll);
     }
     let wrap_w = inner.width.saturating_sub(1).max(1) as usize;
     let mut header_lines = Vec::new();
@@ -1944,6 +1984,7 @@ fn render_elicitation_form_modal(
         ElicitationMode::Url { .. } => &[],
     };
     let mut cursor_pos = None;
+    let mut clamped_scroll = 0usize;
     if fields.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -1975,17 +2016,19 @@ fn render_elicitation_form_modal(
         }
         let view_h = field_area.height as usize;
         let max_scroll = flat_lines.len().saturating_sub(view_h);
+        let cur_scroll = state.scroll.min(max_scroll);
         let scroll = if let Some((fs, fe)) = focused_range {
-            if fe > view_h {
-                fe.saturating_sub(view_h).min(max_scroll)
-            } else if fs < state.scroll {
+            if fs < cur_scroll {
                 fs.min(max_scroll)
+            } else if fe > cur_scroll.saturating_add(view_h) {
+                fe.saturating_sub(view_h).min(max_scroll)
             } else {
-                state.scroll.min(max_scroll)
+                cur_scroll
             }
         } else {
-            state.scroll.min(max_scroll)
+            cur_scroll
         };
+        clamped_scroll = scroll;
         let has_scrollbar = flat_lines.len() > view_h && field_area.width > 12;
         let text_area = if has_scrollbar {
             Rect {
@@ -1996,7 +2039,7 @@ fn render_elicitation_form_modal(
             field_area
         };
         frame.render_widget(
-            Paragraph::new(flat_lines).scroll((scroll as u16, 0)),
+            Paragraph::new(flat_lines).scroll((scroll_u16(scroll), 0)),
             text_area,
         );
         if has_scrollbar {
@@ -2020,7 +2063,7 @@ fn render_elicitation_form_modal(
     }
 
     if let Some(err) = &state.error {
-        let clean = truncate_chars(&sanitize_single_line(err), inner.width as usize);
+        let clean = truncate_graphemes_to_width(&sanitize_single_line(err), inner.width as usize);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 clean,
@@ -2035,7 +2078,7 @@ fn render_elicitation_form_modal(
         FormFocus::Field(_) => None,
     };
     render_elicitation_action_bar(frame, footer_area, focused_action, theme);
-    cursor_pos
+    (cursor_pos, clamped_scroll)
 }
 
 fn render_elicitation_url_modal(
@@ -2044,7 +2087,7 @@ fn render_elicitation_url_modal(
     app: &AppState,
     state: &ElicitationModalState,
     url_state: &ElicitationUrlState,
-) {
+) -> usize {
     let theme = &app.theme;
     let accent = theme.modal_permission.color();
     let popup = popup_rect(app, (80, 58), area);
@@ -2059,7 +2102,7 @@ fn render_elicitation_url_modal(
     };
     let inner = render_panel(frame, popup, theme, &title, accent);
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return state.scroll;
     }
     let wrap_w = inner.width.saturating_sub(1).max(1) as usize;
     let footer_h = if inner.height >= 4 { 2u16 } else { 1u16 };
@@ -2140,7 +2183,10 @@ fn render_elicitation_url_modal(
     } else {
         body_area
     };
-    frame.render_widget(Paragraph::new(lines).scroll((clamped as u16, 0)), text_area);
+    frame.render_widget(
+        Paragraph::new(lines).scroll((scroll_u16(clamped), 0)),
+        text_area,
+    );
     if has_scrollbar {
         let mut sb_state = ScrollbarState::new(max_scroll).position(clamped);
         frame.render_stateful_widget(
@@ -2150,6 +2196,7 @@ fn render_elicitation_url_modal(
         );
     }
     render_elicitation_action_bar(frame, footer_area, Some(url_state.selected_action), theme);
+    clamped
 }
 
 fn render_plan_viewer_modal(
@@ -2158,7 +2205,7 @@ fn render_plan_viewer_modal(
     app: &AppState,
     selected_plan: usize,
     scroll: usize,
-) {
+) -> usize {
     let theme = &app.theme;
     let accent = theme.chat_plan_gutter.color();
     let popup = popup_rect(app, (84, 80), area);
@@ -2172,7 +2219,7 @@ fn render_plan_viewer_modal(
     let panel_title = format!(" Plans ({controls}) ");
     let inner = render_panel(frame, popup, theme, &panel_title, accent);
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return scroll;
     }
     let Some(plan) = app
         .plans
@@ -2185,7 +2232,7 @@ fn render_plan_viewer_modal(
             ))),
             inner,
         );
-        return;
+        return scroll;
     };
 
     let selected_idx = selected_plan.min(app.plans.len() - 1);
@@ -2314,7 +2361,7 @@ fn render_plan_viewer_modal(
         ..inner
     };
     if body_area.height == 0 {
-        return;
+        return scroll;
     }
 
     let has_scrollbar = body_lines.len() > body_area.height as usize && inner.width > 12;
@@ -2329,7 +2376,7 @@ fn render_plan_viewer_modal(
         body_area
     };
     frame.render_widget(
-        Paragraph::new(body_lines).scroll((clamped as u16, 0)),
+        Paragraph::new(body_lines).scroll((scroll_u16(clamped), 0)),
         text_area,
     );
     if has_scrollbar {
@@ -2337,6 +2384,7 @@ fn render_plan_viewer_modal(
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
         frame.render_stateful_widget(scrollbar, body_area, &mut sb_state);
     }
+    clamped
 }
 
 fn push_wrapped_kv(
@@ -2373,7 +2421,7 @@ fn render_diff_viewer_modal(
     frame: &mut Frame,
     area: Rect,
     app: &AppState,
-    state: &crate::tui::app::DiffViewerState,
+    state: &mut crate::tui::app::DiffViewerState,
 ) {
     let theme = &app.theme;
     let accent = theme.diff_header.color();
@@ -2510,6 +2558,7 @@ fn render_diff_viewer_modal(
         .len()
         .saturating_sub(text_area.height as usize);
     let clamped_scroll = state.scroll.min(max_scroll);
+    state.scroll = clamped_scroll;
 
     let rendered: Vec<Line<'static>> = active_file
         .lines
@@ -2650,7 +2699,12 @@ fn render_permissions_picker_modal(
     }
 }
 
-fn render_context_viewer_modal(frame: &mut Frame, area: Rect, app: &AppState, scroll: usize) {
+fn render_context_viewer_modal(
+    frame: &mut Frame,
+    area: Rect,
+    app: &AppState,
+    scroll: usize,
+) -> usize {
     let theme = &app.theme;
     let accent = theme.status_bar_ctx.color();
     // Anchor directly above the divider row like every other devacp modal.
@@ -2662,7 +2716,7 @@ fn render_context_viewer_modal(frame: &mut Frame, area: Rect, app: &AppState, sc
     };
     let inner = render_panel(frame, popup, theme, title, accent);
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return scroll;
     }
 
     let wrap_w = if inner.width > 12 {
@@ -2921,12 +2975,16 @@ fn render_context_viewer_modal(frame: &mut Frame, area: Rect, app: &AppState, sc
     } else {
         inner
     };
-    frame.render_widget(Paragraph::new(lines).scroll((clamped as u16, 0)), text_area);
+    frame.render_widget(
+        Paragraph::new(lines).scroll((scroll_u16(clamped), 0)),
+        text_area,
+    );
     if has_scrollbar {
         let mut sb_state = ScrollbarState::new(max_scroll).position(clamped);
         let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight);
         frame.render_stateful_widget(scrollbar, inner, &mut sb_state);
     }
+    clamped
 }
 
 fn compact_quota_window(raw: &str) -> String {
@@ -3631,6 +3689,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &mut AppState) -> Optio
             app.help_search.scroll_to_match = false;
         }
         let scroll_y = app.help_scroll.offset.min(max_scroll);
+        app.help_scroll.offset = scroll_y;
         let view_end = scroll_y.saturating_add(view_h);
 
         // Reserve the rightmost column for the scrollbar when content overflows.
@@ -4126,7 +4185,7 @@ fn render_editor_field_row(
         frame.render_widget(
             Paragraph::new(buf.text.as_str())
                 .style(fg_style(theme.ui_text.color()))
-                .scroll((0, scroll_x as u16)),
+                .scroll((0, scroll_u16(scroll_x))),
             val_area,
         );
     }
@@ -4459,7 +4518,7 @@ fn render_agent_build_modal(
     frame: &mut Frame,
     area: Rect,
     app: &AppState,
-    state: &crate::tui::app::AgentBuildModalState,
+    state: &mut crate::tui::app::AgentBuildModalState,
 ) {
     use crate::tui::app::AgentBuildPhase;
 
@@ -4570,11 +4629,13 @@ fn render_agent_build_modal(
     let scroll = if matches!(state.phase, AgentBuildPhase::Building) && state.scroll == 0 {
         max_scroll
     } else {
-        state.scroll.min(max_scroll)
+        let clamped = state.scroll.min(max_scroll);
+        state.scroll = clamped;
+        clamped
     };
     let widget = Paragraph::new(lines)
         .wrap(Wrap { trim: false })
-        .scroll((scroll as u16, 0));
+        .scroll((scroll_u16(scroll), 0));
     frame.render_widget(widget, inner);
 }
 

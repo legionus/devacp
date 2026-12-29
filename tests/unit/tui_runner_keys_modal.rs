@@ -539,13 +539,17 @@ async fn agent_picker_build_auth_memory_and_elicitation_modals() {
         },
     ];
     app.modal = Some(ActiveModal::AgentPicker {
-        filter: PickerFilter::new(0),
+        filter: PickerFilter::new(2),
     });
     handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
     assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));
 
     app.modal = Some(ActiveModal::AgentPicker {
-        filter: PickerFilter::new(1),
+        filter: {
+            let mut f = PickerFilter::new(2);
+            f.selected = 1;
+            f
+        },
     });
     handle_modal_key(&mut app, &mut mgr, key(KeyCode::Enter), &mut logger, env).await;
     assert!(matches!(app.modal, Some(ActiveModal::DetailViewer { .. })));

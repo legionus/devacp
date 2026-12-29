@@ -275,7 +275,10 @@ async fn handle_modal_key_inner(
                 app.modal = Some(modal);
                 return None;
             }
-            let orig_idx = filter.selected_original().unwrap_or(0);
+            let Some(orig_idx) = filter.selected_original() else {
+                app.modal = Some(modal);
+                return None;
+            };
             match key.code {
                 KeyCode::Enter => {
                     if let Some(mode) = app.available_modes.get(orig_idx).cloned()
@@ -314,7 +317,10 @@ async fn handle_modal_key_inner(
                 app.modal = Some(modal);
                 return None;
             }
-            let orig_idx = filter.selected_original().unwrap_or(0);
+            let Some(orig_idx) = filter.selected_original() else {
+                app.modal = Some(modal);
+                return None;
+            };
             match key.code {
                 KeyCode::Enter => {
                     if let Some(model) = app.available_models.get(orig_idx).cloned()
@@ -460,7 +466,10 @@ async fn handle_modal_key_inner(
                 app.modal = Some(modal);
                 return None;
             }
-            let orig_idx = filter.selected_original().unwrap_or(0);
+            let Some(orig_idx) = filter.selected_original() else {
+                app.modal = Some(modal);
+                return None;
+            };
             let plain_u = key.code == KeyCode::Char('u')
                 && !key.modifiers.contains(KeyModifiers::CONTROL)
                 && !key.modifiers.contains(KeyModifiers::ALT);
@@ -574,7 +583,10 @@ async fn handle_modal_key_inner(
                 app.modal = Some(modal);
                 return None;
             }
-            let orig_idx = filter.selected_original().unwrap_or(0);
+            let Some(orig_idx) = filter.selected_original() else {
+                app.modal = Some(modal);
+                return None;
+            };
             match key.code {
                 KeyCode::Enter => {
                     if let Some(sandbox) = app.available_sandboxes.get(orig_idx).cloned() {
@@ -699,8 +711,11 @@ async fn handle_modal_key_inner(
         }
         ActiveModal::RefsPicker { filter } => {
             // Informational popup: navigation is allowed, but there is no
-            // selection action — Esc/Enter/q close it.
-            if is_empty_modal_close_key(is_cancel, key.code) {
+            // selection action — Esc/Enter (or 'q' outside filter mode) close it.
+            if is_cancel
+                || key.code == KeyCode::Enter
+                || (!filter.active && key.code == KeyCode::Char('q'))
+            {
                 return None;
             }
             if !app.ref_options.is_empty() {
@@ -726,7 +741,10 @@ async fn handle_modal_key_inner(
                 app.modal = Some(modal);
                 return None;
             }
-            let orig_idx = filter.selected_original().unwrap_or(0);
+            let Some(orig_idx) = filter.selected_original() else {
+                app.modal = Some(modal);
+                return None;
+            };
             match key.code {
                 KeyCode::Enter => {
                     switch_folder_and_runtime(
@@ -1974,14 +1992,13 @@ fn handle_picker_filter_key(
         return true;
     }
 
-    // While filtering, typed chars go to the query; Up/Down/j/k navigate the
-    // filtered list and Backspace edits the query. Enter/Esc stay special and
-    // are handled by the caller.
+    // While filtering, typed chars go to the query; Up/Down/Home/End navigate
+    // the filtered list and Backspace edits the query. Enter/Esc stay special
+    // and are handled by the caller.
     if filter.active {
         match key.code {
             KeyCode::Char(c) if plain => {
                 filter.push_char(c, count, &|idx| label_at(app, idx));
-                return true;
             }
             KeyCode::Backspace => {
                 // Deleting the last character exits filter mode and restores
@@ -1991,22 +2008,29 @@ fn handle_picker_filter_key(
                 } else {
                     filter.pop_char(count, &|idx| label_at(app, idx));
                 }
-                return true;
             }
-            KeyCode::Up | KeyCode::Char('k') if plain => {
+            KeyCode::Up => {
                 filter.prev();
-                return true;
             }
-            KeyCode::Down | KeyCode::Char('j') if plain => {
+            KeyCode::Down => {
                 filter.next();
-                return true;
+            }
+            KeyCode::Home => {
+                filter.selected = 0;
+            }
+            KeyCode::End => {
+                filter.selected = filter.matches.len().saturating_sub(1);
+            }
+            KeyCode::Enter => {
+                return false;
             }
             _ => {}
         }
+        return true;
     }
 
-    // Otherwise fall back to plain list navigation.
-    handle_list_nav(key.code, &mut filter.selected, count)
+    // Otherwise fall back to plain list navigation over the visible matches.
+    handle_list_nav(key.code, &mut filter.selected, filter.matches.len())
 }
 
 /// Ensure a recipe-backed preset is persisted (or loaded from an existing
