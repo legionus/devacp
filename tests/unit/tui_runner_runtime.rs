@@ -339,3 +339,21 @@ async fn boot_repo_runtime_cancels_hung_initialize_and_drains_cleanup() {
     mgr.spawn_runtime_cleanup(stale_rt);
     mgr.drain_background_shutdowns().await;
 }
+
+#[test]
+fn auth_attempt_generation_ids_reject_stale_and_cancelled_attempts() {
+    let (_tmp, _store, _app, mut mgr) = crate::test_support::setup_runner_harness();
+
+    assert!(!mgr.take_matching_auth_attempt(1));
+
+    let first = mgr.next_auth_attempt_id();
+    let second = mgr.next_auth_attempt_id();
+    assert_ne!(first, second);
+    assert!(!mgr.take_matching_auth_attempt(first));
+    assert!(mgr.take_matching_auth_attempt(second));
+    assert!(!mgr.take_matching_auth_attempt(second));
+
+    let third = mgr.next_auth_attempt_id();
+    mgr.cancel_active_auth_attempt();
+    assert!(!mgr.take_matching_auth_attempt(third));
+}

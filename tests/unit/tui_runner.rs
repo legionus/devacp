@@ -4867,3 +4867,16 @@ fn deferred_queued_prompt_dispatch_clears_on_queue_clear_metadata_and_detach() {
     app.clear_active_session_state();
     assert!(!app.deferred_queued_prompt_dispatch);
 }
+
+#[test]
+fn accept_agent_probe_accepts_only_active_generation_once() {
+    let mut active = None;
+    assert!(!super::accept_agent_probe(&mut active, 1));
+
+    active = Some(2);
+    assert!(!super::accept_agent_probe(&mut active, 1));
+    assert_eq!(active, Some(2));
+    assert!(super::accept_agent_probe(&mut active, 2));
+    assert_eq!(active, None);
+    assert!(!super::accept_agent_probe(&mut active, 2));
+}
