@@ -4795,3 +4795,75 @@ fn terminal_guard_restore_and_drop_are_idempotent_when_inactive() {
     guard.restore().unwrap();
     drop(guard);
 }
+
+#[test]
+fn cancel_active_turn_dismisses_mcp_permission_modal_and_clears_deferred_dispatch() {
+    use crate::acp::types::{PermissionOutcome, PermissionRequest, PermissionToolCall};
+    use crate::tui::app::ActiveModal;
+
+    let (_tmp, _store, mut app, runtime_mgr, mut logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+    let (reply_tx, mut reply_rx) = tokio::sync::oneshot::channel::<PermissionOutcome>();
+    app.modal = Some(ActiveModal::Permission {
+        req: PermissionRequest {
+            session_id: None,
+            tool_call: PermissionToolCall {
+                tool_call_id: Some("mcp-1".into()),
+                title: Some("repo_edit".into()),
+                ..Default::default()
+            },
+            options: Vec::new(),
+        },
+        reply: Some(reply_tx),
+        selected: 0,
+        scroll: 0,
+        reason_input: None,
+        is_acp: false,
+    });
+    app.is_generating = true;
+    app.deferred_queued_prompt_dispatch = true;
+
+    super::cancel_active_turn(&mut app, &runtime_mgr, &mut logger, "Cancelled.".into());
+
+    assert!(app.modal.is_none());
+    assert!(matches!(
+        reply_rx.try_recv(),
+        Ok(PermissionOutcome::Cancelled)
+    ));
+    assert!(!app.is_generating);
+    assert!(!app.deferred_queued_prompt_dispatch);
+}
+
+#[test]
+fn deferred_queued_prompt_dispatch_clears_on_queue_clear_metadata_and_detach() {
+    use crate::acp::types::{AgentCapabilities, InitializeResult, SessionInitState};
+
+    let (_tmp, _store, mut app, _runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+
+    app.deferred_queued_prompt_dispatch = true;
+    app.clear_queued_prompts();
+    assert!(!app.deferred_queued_prompt_dispatch);
+
+    app.deferred_queued_prompt_dispatch = true;
+    let init = InitializeResult {
+        protocol_version: 1,
+        agent_info: None,
+        agent_capabilities: AgentCapabilities::default(),
+        auth_methods: Vec::new(),
+    };
+    let sess = SessionInitState {
+        session_id: "s-meta".into(),
+        ..Default::default()
+    };
+    app.apply_session_metadata(&init, &sess);
+    assert!(!app.deferred_queued_prompt_dispatch);
+
+    app.deferred_queued_prompt_dispatch = true;
+    app.detach_agent_runtime("idle".into());
+    assert!(!app.deferred_queued_prompt_dispatch);
+
+    app.deferred_queued_prompt_dispatch = true;
+    app.clear_active_session_state();
+    assert!(!app.deferred_queued_prompt_dispatch);
+}

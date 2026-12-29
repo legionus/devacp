@@ -604,3 +604,91 @@ async fn parse_reconnect_target_and_sandbox_reconnect_command() {
         rt.shutdown().await;
     }
 }
+
+#[test]
+fn load_older_window_requires_explicit_start_and_clears_on_short_or_empty_page() {
+    let (_tmp, store, mut app, _mgr) = setup_runner_harness();
+    let sid = "1700000000-evtpage1";
+    let mut logger = Some(
+        SessionLogger::create_new(
+            &store,
+            &CreateSessionParams {
+                id: sid.to_string(),
+                parent_session_id: None,
+                repo_root: _tmp.path().to_string_lossy().into_owned(),
+                repo_name: "demo".into(),
+                git_branch: "master".into(),
+                agent: "opencode".into(),
+                model: "m1".into(),
+                mode: "build".into(),
+                sandbox: String::new(),
+                acp_session_id: "acp-page".into(),
+                title: String::new(),
+                ts: 1_700_000_000,
+            },
+        )
+        .unwrap(),
+    );
+    app.devacp_session_id = Some(sid.to_string());
+    app.items.push(ChatItem::user("first".into()));
+    app.items.push(ChatItem::assistant("second".into()));
+    flush_unlogged_items(&mut app, &mut logger);
+
+    // Without an explicit window_start_seq, do not fall back to min_resident_seq().
+    let loaded = store.load_session(sid).unwrap();
+    let last_item = loaded.items.last().cloned().unwrap();
+    app.items = vec![last_item];
+    app.window_start_seq = None;
+    app.scroll_offset = 0;
+    assert!(!load_older_window(&mut app, &store));
+    assert_eq!(app.items.len(), 1);
+
+    // With an explicit boundary returning fewer than WINDOW_PAGE_SIZE items, clear window_start_seq.
+    app.window_start_seq = app.min_resident_seq();
+    assert!(load_older_window(&mut app, &store));
+    assert_eq!(app.window_start_seq, None);
+    assert_eq!(app.items.len(), 2);
+
+    // Empty page also clears window_start_seq.
+    app.window_start_seq = Some(0);
+    assert!(!load_older_window(&mut app, &store));
+    assert_eq!(app.window_start_seq, None);
+}
+
+#[tokio::test]
+async fn sandbox_reconnect_and_switch_reject_while_generating_in_index_view() {
+    let (_tmp, _store, mut app, mut mgr) = setup_runner_harness();
+    let sandboxes = BTreeMap::from([(
+        "local".to_string(),
+        crate::sandbox::SandboxConfig {
+            driver: crate::sandbox::SandboxDriverKind::Podman,
+            ..Default::default()
+        },
+    )]);
+    mgr.sandbox_cfg = Some(("local".into(), Arc::new(sandboxes["local"].clone())));
+    app.sandbox_name = Some("local".into());
+    app.view = crate::tui::index::AppView::Index;
+    app.is_generating = true;
+
+    reconnect_active_sandbox(&mut app, &mut mgr).await;
+    assert!(
+        app.index
+            .status_flash
+            .as_deref()
+            .is_some_and(|m| m.contains("Wait for generation"))
+            || app.items.iter().any(|i| matches!(
+                i,
+                ChatItem::SystemNotice(m) if m.contains("Wait for generation")
+            ))
+    );
+
+    app.index.status_flash = None;
+    app.items.clear();
+    switch_sandbox_preset(None, &mut app, &mut mgr, &sandboxes).await;
+    assert!(
+        app.index
+            .status_flash
+            .as_deref()
+            .is_some_and(|m| m.contains("Wait for generation"))
+    );
+}

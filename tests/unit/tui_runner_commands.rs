@@ -1532,3 +1532,54 @@ async fn copy_code_selected_extracts_fenced_block_and_handles_empty() {
         Some(ChatItem::SystemNotice(m)) if m.contains("Copied selected code block")
     ));
 }
+
+#[tokio::test]
+async fn handle_expunge_closes_and_resets_active_session_before_deleting() {
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let sid = "1700000000-expunge1";
+    let mut logger = Some(
+        SessionLogger::create_new(
+            &store,
+            &crate::sessions::CreateSessionParams {
+                id: sid.into(),
+                parent_session_id: None,
+                repo_root: _tmp.path().to_string_lossy().into_owned(),
+                repo_name: "demo".into(),
+                git_branch: "main".into(),
+                agent: "opencode".into(),
+                model: "m1".into(),
+                mode: "build".into(),
+                sandbox: String::new(),
+                acp_session_id: "acp-exp".into(),
+                title: "Active".into(),
+                ts: 1_700_000_000,
+            },
+        )
+        .unwrap(),
+    );
+    app.devacp_session_id = Some(sid.into());
+    app.session_title = Some("Active".into());
+    app.active_parent_session_id = Some("parent-1".into());
+    app.items.push(ChatItem::user("unflushed message".into()));
+    app.pending_replay_context = Some("ctx".into());
+    app.transcript_search_query = "unflushed".into();
+    app.deferred_queued_prompt_dispatch = true;
+    app.window_start_seq = Some(1);
+    app.index.refresh(&store).unwrap();
+    app.index.marked_delete.insert(sid.into());
+
+    handle_expunge(&mut app, &mut mgr, &mut logger, &store, &sess_cfg).await;
+
+    assert!(logger.is_none());
+    assert!(app.devacp_session_id.is_none());
+    assert!(app.session_title.is_none());
+    assert!(app.active_parent_session_id.is_none());
+    assert!(app.items.is_empty());
+    assert_eq!(app.flushed_item_count, 0);
+    assert!(app.window_start_seq.is_none());
+    assert!(app.pending_replay_context.is_none());
+    assert!(app.transcript_search_query.is_empty());
+    assert!(!app.deferred_queued_prompt_dispatch);
+    assert!(store.load_session(sid).is_err());
+}

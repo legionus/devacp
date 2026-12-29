@@ -357,3 +357,128 @@ fn pick_fallback_error_and_handle_session_create_error_cover_branches() {
     );
     assert!(slot.is_none());
 }
+
+#[test]
+fn drain_attach_meta_updates_preserves_non_replay_events_and_filters_replay() {
+    use crate::acp::elicitation::{ElicitationMode, ElicitationOutcome, ElicitationRequest};
+    use crate::acp::types::{
+        NoticeSeverity, PermissionOutcome, PermissionRequest, PermissionToolCall, PlanContent,
+        PlanUpdate, QuotaExceededInfo, SessionUpdate,
+    };
+
+    let (_tmp, _store, mut app, _mgr) = setup_runner_harness();
+    app.session_id = "s1".into();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+
+    // Replay update for target session: dropped.
+    tx.send(AcpEvent::SessionUpdate {
+        session_id: Some("s1".into()),
+        update: SessionUpdate::AgentMessageChunk("replayed".into()),
+    })
+    .unwrap();
+    // Metadata update for a foreign session: dropped.
+    tx.send(AcpEvent::SessionUpdate {
+        session_id: Some("other".into()),
+        update: SessionUpdate::CurrentModeUpdate {
+            current_mode_id: "wrong".into(),
+        },
+    })
+    .unwrap();
+    // Non-replay SessionUpdates for target session: kept.
+    tx.send(AcpEvent::SessionUpdate {
+        session_id: Some("s1".into()),
+        update: SessionUpdate::CurrentModeUpdate {
+            current_mode_id: "plan".into(),
+        },
+    })
+    .unwrap();
+    tx.send(AcpEvent::SessionUpdate {
+        session_id: Some("s1".into()),
+        update: SessionUpdate::PlanUpdate(PlanUpdate {
+            plan_id: "p1".into(),
+            content: PlanContent::Items {
+                entries: vec![crate::acp::types::PlanEntry {
+                    content: "step 1".into(),
+                    status: Some("in_progress".into()),
+                    priority: None,
+                }],
+            },
+        }),
+    })
+    .unwrap();
+    tx.send(AcpEvent::SessionUpdate {
+        session_id: Some("s1".into()),
+        update: SessionUpdate::SessionNotice {
+            title: "note".into(),
+            severity: NoticeSeverity::Info,
+            description: None,
+        },
+    })
+    .unwrap();
+    // Non-SessionUpdate ACP events: kept.
+    let (perm_tx, mut perm_rx) = tokio::sync::oneshot::channel::<PermissionOutcome>();
+    tx.send(AcpEvent::PermissionRequest {
+        req: PermissionRequest {
+            session_id: Some("s1".into()),
+            tool_call: PermissionToolCall {
+                tool_call_id: Some("tc1".into()),
+                title: Some("run".into()),
+                ..Default::default()
+            },
+            options: Vec::new(),
+        },
+        reply: perm_tx,
+    })
+    .unwrap();
+    let (elicit_tx, _elicit_rx) = tokio::sync::oneshot::channel::<ElicitationOutcome>();
+    tx.send(AcpEvent::ElicitationRequest {
+        req: ElicitationRequest {
+            session_id: Some("s1".into()),
+            tool_call_id: None,
+            request_id: None,
+            message: "need input".into(),
+            mode: ElicitationMode::Url {
+                elicitation_id: "e1".into(),
+                url: "https://example.com".into(),
+                host_display: "example.com".into(),
+            },
+        },
+        reply: elicit_tx,
+    })
+    .unwrap();
+    tx.send(AcpEvent::QuotaExceeded(QuotaExceededInfo {
+        message: "limit hit".into(),
+        pool_id: None,
+        meter_id: None,
+        resets_at: None,
+    }))
+    .unwrap();
+    tx.send(AcpEvent::StderrLine("warn line".into())).unwrap();
+    tx.send(AcpEvent::AgentExited {
+        reason: Some("crashed".into()),
+    })
+    .unwrap();
+
+    let drained = drain_attach_meta_updates(&mut rx, "s1");
+    assert_eq!(drained.events.len(), 8);
+
+    let exited = apply_drained_attach_meta(&mut app, drained);
+    assert_eq!(exited, Some(Some("crashed".into())));
+    assert_eq!(app.current_mode, "plan");
+    assert_eq!(app.plans.len(), 1);
+    assert!(app.quota_exceeded.is_some());
+    assert!(matches!(
+        app.modal,
+        Some(crate::tui::app::ActiveModal::Permission { is_acp: true, .. })
+    ));
+    assert!(perm_rx.try_recv().is_err());
+    assert!(!app.pending_acp_elicitations.is_empty());
+    assert!(app.items.iter().any(|i| matches!(
+        i,
+        ChatItem::SystemNotice(msg) if msg.contains("note")
+    )));
+    assert!(app.items.iter().all(|i| !matches!(
+        i,
+        ChatItem::AssistantMessage { text, .. } if text.contains("replayed")
+    )));
+}
