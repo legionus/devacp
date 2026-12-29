@@ -2,7 +2,7 @@
 
 use crate::status_bar::fg_style;
 use crate::theme::Theme;
-use crate::tui::syntax::{highlight_code_block, style_for_token};
+use crate::tui::syntax::{highlight_code_block_opt, style_for_token};
 use crate::tui::text_width::{
     display_width, grapheme_width, is_whitespace_grapheme, wrap_plain_lines,
 };
@@ -24,7 +24,7 @@ pub(crate) fn render_markdown_lines(
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let parser = Parser::new_ext(text, options);
     let mut r = MdRenderer::new(theme, width.max(10));
-    r.process(parser);
+    r.process(text, parser);
     r.finish(out);
 }
 
@@ -47,6 +47,7 @@ struct MdRenderer<'a> {
     pending_spans: Vec<Span<'static>>,
     need_blank_line: bool,
     in_code_block: bool,
+    code_block_closed: bool,
     code_lang: Option<String>,
     code_buf: String,
     list_stack: Vec<Option<u64>>,
@@ -69,6 +70,7 @@ impl<'a> MdRenderer<'a> {
             pending_spans: Vec::new(),
             need_blank_line: false,
             in_code_block: false,
+            code_block_closed: true,
             code_lang: None,
             code_buf: String::new(),
             list_stack: Vec::new(),
@@ -180,10 +182,10 @@ impl<'a> MdRenderer<'a> {
         }
     }
 
-    fn process<'b>(&mut self, parser: Parser<'b>) {
-        for event in parser {
+    fn process<'b>(&mut self, src: &str, parser: Parser<'b>) {
+        for (event, range) in parser.into_offset_iter() {
             match event {
-                Event::Start(tag) => self.on_start(tag),
+                Event::Start(tag) => self.on_start(tag, src, range),
                 Event::End(tag_end) => self.on_end(tag_end),
                 Event::Text(text) => {
                     if self.in_code_block {
@@ -254,7 +256,7 @@ impl<'a> MdRenderer<'a> {
         }
     }
 
-    fn on_start(&mut self, tag: Tag<'_>) {
+    fn on_start(&mut self, tag: Tag<'_>, src: &str, range: std::ops::Range<usize>) {
         match tag {
             Tag::Paragraph => {
                 if self.list_stack.is_empty() && self.blockquote_depth == 0 {
@@ -285,6 +287,7 @@ impl<'a> MdRenderer<'a> {
                 self.ensure_block_sep();
                 match kind {
                     CodeBlockKind::Fenced(lang) => {
+                        self.code_block_closed = is_fenced_code_block_closed(src, range);
                         let trimmed = lang.trim();
                         self.code_lang = (!trimmed.is_empty()).then(|| trimmed.to_string());
                         let header = if trimmed.is_empty() {
@@ -301,6 +304,7 @@ impl<'a> MdRenderer<'a> {
                         ));
                     }
                     CodeBlockKind::Indented => {
+                        self.code_block_closed = true;
                         self.code_lang = None;
                     }
                 }
@@ -428,12 +432,13 @@ impl<'a> MdRenderer<'a> {
                 let pipe_span = Span::styled("│ ", fg_style(self.theme.markdown_fence.color()));
 
                 if let Some(ref lang_str) = lang
-                    && let Some(highlighted) = highlight_code_block(lang_str, trimmed_eof)
+                    && let Some(highlighted) =
+                        highlight_code_block_opt(lang_str, trimmed_eof, self.code_block_closed)
                 {
-                    for line_tokens in highlighted {
+                    for line_tokens in highlighted.iter() {
                         let styled: Vec<(String, Style)> = line_tokens
-                            .into_iter()
-                            .map(|(txt, kind)| (txt, style_for_token(kind, self.theme)))
+                            .iter()
+                            .map(|(txt, kind)| (txt.clone(), style_for_token(*kind, self.theme)))
                             .collect();
                         for wrapped in wrap_styled_code_line(&styled, code_w) {
                             let mut spans = Vec::with_capacity(1 + wrapped.len());
@@ -850,6 +855,54 @@ pub(crate) fn extract_last_code_block(md: &str) -> Option<String> {
         }
     }
     last_non_empty
+}
+
+fn strip_up_to_three_spaces(mut s: &str) -> &str {
+    for _ in 0..3 {
+        if let Some(rest) = s.strip_prefix(' ') {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn strip_blockquote_and_indent(mut line: &str) -> &str {
+    loop {
+        let after_spaces = strip_up_to_three_spaces(line);
+        if let Some(after_gt) = after_spaces.strip_prefix('>') {
+            line = after_gt.strip_prefix(' ').unwrap_or(after_gt);
+        } else {
+            return after_spaces;
+        }
+    }
+}
+
+fn is_fenced_code_block_closed(src: &str, range: std::ops::Range<usize>) -> bool {
+    let Some(block) = src.get(range) else {
+        return true;
+    };
+    let trimmed = block.trim_end_matches(['\r', '\n']);
+    let mut lines = trimmed.split('\n');
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    let Some(last) = lines.next_back() else {
+        return false;
+    };
+    let open = strip_blockquote_and_indent(first);
+    let Some(fence_byte) = open.bytes().next().filter(|&b| b == b'`' || b == b'~') else {
+        return true;
+    };
+    let fence_len = open.bytes().take_while(|&b| b == fence_byte).count();
+    if fence_len < 3 {
+        return true;
+    }
+    let close = strip_blockquote_and_indent(last.strip_suffix('\r').unwrap_or(last));
+    let close_len = close.bytes().take_while(|&b| b == fence_byte).count();
+    let rest = close.get(close_len..).unwrap_or_default();
+    close_len >= fence_len && rest.bytes().all(|b| b == b' ' || b == b'\t')
 }
 
 #[cfg(test)]

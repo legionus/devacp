@@ -2,16 +2,18 @@
 
 use crate::status_bar::fg_style;
 use crate::theme::Theme;
+use crate::util::Sha256;
 use ratatui::style::{Modifier, Style};
 use std::collections::VecDeque;
 use std::str::FromStr;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxSet};
 use syntect::util::LinesWithEndings;
 
 pub(crate) const MAX_HIGHLIGHT_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_HIGHLIGHT_LINE_BYTES: usize = 4 * 1024;
 const MAX_CACHE_ENTRIES: usize = 64;
+const MAX_CACHE_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TokenKind {
@@ -188,28 +190,76 @@ impl ScopeRules {
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
 static SCOPE_RULES: OnceLock<ScopeRules> = OnceLock::new();
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CacheKey {
+    lang: String,
+    code_len: usize,
+    hash: [u8; 32],
+}
+
+impl CacheKey {
+    fn new(lang: String, code: &str) -> Self {
+        let mut hasher = Sha256::new();
+        hasher.update(code.as_bytes());
+        Self {
+            lang,
+            code_len: code.len(),
+            hash: hasher.finalize_bytes(),
+        }
+    }
+}
+
+struct CacheEntry {
+    key: CacheKey,
+    lines: Arc<HighlightedLines>,
+    approx_bytes: usize,
+}
+
+fn estimate_highlighted_bytes(lines: &HighlightedLines) -> usize {
+    let mut total = lines.capacity() * std::mem::size_of::<Vec<(String, TokenKind)>>();
+    for line in lines {
+        total = total.saturating_add(line.capacity() * std::mem::size_of::<(String, TokenKind)>());
+        for (text, _) in line {
+            total = total.saturating_add(text.capacity());
+        }
+    }
+    total
+}
+
 #[derive(Default)]
 struct HighlightCache {
-    entries: VecDeque<(String, String, HighlightedLines)>,
+    entries: VecDeque<CacheEntry>,
+    total_bytes: usize,
 }
 
 impl HighlightCache {
-    fn get(&mut self, lang: &str, code: &str) -> Option<HighlightedLines> {
-        let pos = self
-            .entries
-            .iter()
-            .position(|(l, c, _)| l == lang && c == code)?;
+    fn get(&mut self, key: &CacheKey) -> Option<Arc<HighlightedLines>> {
+        let pos = self.entries.iter().position(|e| &e.key == key)?;
         let item = self.entries.remove(pos)?;
-        let out = item.2.clone();
+        let out = Arc::clone(&item.lines);
         self.entries.push_back(item);
         Some(out)
     }
 
-    fn insert(&mut self, lang: String, code: String, lines: HighlightedLines) {
-        if self.entries.len() >= MAX_CACHE_ENTRIES {
-            self.entries.pop_front();
+    fn insert(&mut self, key: CacheKey, lines: Arc<HighlightedLines>) {
+        let approx_bytes = estimate_highlighted_bytes(&lines);
+        if approx_bytes > MAX_CACHE_BYTES / 2 {
+            return;
         }
-        self.entries.push_back((lang, code, lines));
+        while !self.entries.is_empty()
+            && (self.entries.len() >= MAX_CACHE_ENTRIES
+                || self.total_bytes.saturating_add(approx_bytes) > MAX_CACHE_BYTES)
+        {
+            if let Some(evicted) = self.entries.pop_front() {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.approx_bytes);
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(approx_bytes);
+        self.entries.push_back(CacheEntry {
+            key,
+            lines,
+            approx_bytes,
+        });
     }
 }
 
@@ -253,17 +303,31 @@ fn push_merged_token(out: &mut Vec<(String, TokenKind)>, text: &str, kind: Token
     }
 }
 
-/// Highlight a fenced code block into styled token spans per source line.
+/// Highlight a fenced code block into shared styled token spans per source line.
 /// Returns `None` if `lang` is empty/unsupported or `code` exceeds [`MAX_HIGHLIGHT_BYTES`].
-pub(crate) fn highlight_code_block(lang: &str, code: &str) -> Option<HighlightedLines> {
+#[cfg(test)]
+pub(crate) fn highlight_code_block(lang: &str, code: &str) -> Option<Arc<HighlightedLines>> {
+    highlight_code_block_opt(lang, code, true)
+}
+
+/// Highlight a fenced code block into shared styled token spans per source line,
+/// optionally bypassing the shared LRU cache (e.g. for unclosed streaming blocks).
+pub(crate) fn highlight_code_block_opt(
+    lang: &str,
+    code: &str,
+    cache_result: bool,
+) -> Option<Arc<HighlightedLines>> {
     if code.len() > MAX_HIGHLIGHT_BYTES {
         return None;
     }
     let norm = normalize_lang_token(lang)?;
 
-    let cache_mutex = HIGHLIGHT_CACHE.get_or_init(|| Mutex::new(HighlightCache::default()));
-    if let Ok(mut cache) = cache_mutex.lock()
-        && let Some(hit) = cache.get(&norm, code)
+    let cache_key = cache_result.then(|| CacheKey::new(norm.clone(), code));
+    let cache_mutex =
+        cache_result.then(|| HIGHLIGHT_CACHE.get_or_init(|| Mutex::new(HighlightCache::default())));
+    if let (Some(mutex), Some(key)) = (cache_mutex, cache_key.as_ref())
+        && let Ok(mut cache) = mutex.lock()
+        && let Some(hit) = cache.get(key)
     {
         return Some(hit);
     }
@@ -276,7 +340,7 @@ pub(crate) fn highlight_code_block(lang: &str, code: &str) -> Option<Highlighted
     let is_diff = norm == "diff" || syntax.name.eq_ignore_ascii_case("Diff");
 
     if code.is_empty() {
-        return Some(vec![Vec::new()]);
+        return Some(Arc::new(vec![Vec::new()]));
     }
 
     let mut parse_state = ParseState::new(syntax);
@@ -332,11 +396,14 @@ pub(crate) fn highlight_code_block(lang: &str, code: &str) -> Option<Highlighted
         out_lines.push(tokens);
     }
 
-    if let Ok(mut cache) = cache_mutex.lock() {
-        cache.insert(norm, code.to_string(), out_lines.clone());
+    let out_arc = Arc::new(out_lines);
+    if let (Some(mutex), Some(key)) = (cache_mutex, cache_key)
+        && let Ok(mut cache) = mutex.lock()
+    {
+        cache.insert(key, Arc::clone(&out_arc));
     }
 
-    Some(out_lines)
+    Some(out_arc)
 }
 
 #[cfg(test)]

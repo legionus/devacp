@@ -90,7 +90,7 @@ impl Sha256 {
         }
     }
 
-    pub(crate) fn finalize_hex(mut self) -> String {
+    pub(crate) fn finalize_bytes(mut self) -> [u8; 32] {
         let bit_len = self.total_len.wrapping_mul(8);
         if let Some(slot) = self.buf.get_mut(self.buf_len) {
             *slot = 0x80;
@@ -111,12 +111,19 @@ impl Sha256 {
         let block = self.buf;
         Self::compress(&mut self.h, &block);
 
+        let mut digest = [0u8; 32];
+        for (dst, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(self.h) {
+            *dst = word.to_be_bytes();
+        }
+        digest
+    }
+
+    pub(crate) fn finalize_hex(self) -> String {
+        let digest = self.finalize_bytes();
         let mut out = String::with_capacity(64);
-        for word in self.h {
-            for byte in word.to_be_bytes() {
-                out.push(hex_nibble(byte >> 4));
-                out.push(hex_nibble(byte & 0x0f));
-            }
+        for byte in digest {
+            out.push(hex_nibble(byte >> 4));
+            out.push(hex_nibble(byte & 0x0f));
         }
         out
     }
