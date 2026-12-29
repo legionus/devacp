@@ -394,7 +394,7 @@ impl AcpClient {
         });
     }
 
-    pub(crate) fn authenticate_async(self: &Arc<Self>, method_id: String) {
+    pub(crate) fn authenticate_async(self: &Arc<Self>, attempt_id: u64, method_id: String) {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             let res = this.authenticate(method_id.clone()).await;
@@ -404,6 +404,7 @@ impl AcpClient {
             }
             let mapped = res.map_err(|e| e.to_string());
             let _ = this.event_tx.send(AcpEvent::AuthFinished {
+                attempt_id,
                 method_id,
                 result: mapped,
             });

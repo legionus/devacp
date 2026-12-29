@@ -403,18 +403,28 @@ async fn authenticate_and_authenticate_async_emit_auth_finished() {
     let (client, mut rx) = AcpClient::spawn_spec(&spec).unwrap();
     client.authenticate("oauth-personal".into()).await.unwrap();
 
-    client.authenticate_async("api-key".into());
+    client.authenticate_async(1, "api-key".into());
     match rx.recv().await.unwrap() {
-        AcpEvent::AuthFinished { method_id, result } => {
+        AcpEvent::AuthFinished {
+            attempt_id,
+            method_id,
+            result,
+        } => {
+            assert_eq!(attempt_id, 1);
             assert_eq!(method_id, "api-key");
             assert!(result.is_ok());
         }
         other => panic!("expected AuthFinished ok, got {other:?}"),
     }
 
-    client.authenticate_async("bad-key".into());
+    client.authenticate_async(2, "bad-key".into());
     match rx.recv().await.unwrap() {
-        AcpEvent::AuthFinished { method_id, result } => {
+        AcpEvent::AuthFinished {
+            attempt_id,
+            method_id,
+            result,
+        } => {
+            assert_eq!(attempt_id, 2);
             assert_eq!(method_id, "bad-key");
             let err = result.unwrap_err();
             assert!(err.contains("Bad token"), "got: {err}");

@@ -626,7 +626,9 @@ async fn event_loop(
     let mut tick_interval = tokio::time::interval(Duration::from_millis(100));
     let mut sigterm = crate::util::SigtermWatcher::new();
     let (perm_expired_tx, mut perm_expired_rx) = mpsc::unbounded_channel::<()>();
-    let (agent_probe_tx, mut agent_probe_rx) = mpsc::unbounded_channel::<ProbeSnapshot>();
+    let (agent_probe_tx, mut agent_probe_rx) = mpsc::unbounded_channel::<(u64, ProbeSnapshot)>();
+    let mut agent_probe_seq: u64 = 0;
+    let mut active_agent_probe_id: Option<u64> = None;
     let (agent_build_tx, mut agent_build_rx) = mpsc::unbounded_channel::<AgentBuildMsg>();
     let mut agent_build_cancel_tx: Option<oneshot::Sender<()>> = None;
     let mut agent_build_recipe: Option<&'static AgentRecipe> = None;
@@ -636,10 +638,13 @@ async fn event_loop(
     loop {
         if app.agent_probe_requested {
             app.agent_probe_requested = false;
+            agent_probe_seq = agent_probe_seq.wrapping_add(1);
+            let probe_id = agent_probe_seq;
+            active_agent_probe_id = Some(probe_id);
             let tx = agent_probe_tx.clone();
             tokio::spawn(async move {
                 let snap = probe_podman_images().await;
-                let _ = tx.send(snap);
+                let _ = tx.send((probe_id, snap));
             });
         }
         if app.cancel_agent_build {
@@ -747,7 +752,9 @@ async fn event_loop(
                 dismiss_expired_permission_modal(app);
             }
             maybe_probe = agent_probe_rx.recv() => {
-                if let Some(snap) = maybe_probe {
+                if let Some((probe_id, snap)) = maybe_probe
+                    && accept_agent_probe(&mut active_agent_probe_id, probe_id)
+                {
                     runtime_mgr.probe_snapshot = Some(snap);
                     refresh_agent_picker_catalog(app, runtime_mgr);
                 }
@@ -875,7 +882,18 @@ async fn event_loop(
                                 .await;
                             continue;
                         }
-                        if let AcpEvent::AuthFinished { method_id, result } = ev {
+                        if let AcpEvent::AuthFinished {
+                            attempt_id,
+                            method_id,
+                            result,
+                        } = ev
+                        {
+                            if !runtime_mgr.take_matching_auth_attempt(attempt_id) {
+                                tracing::debug!(
+                                    "Ignoring stale AuthFinished (attempt_id={attempt_id}, method={method_id})"
+                                );
+                                continue;
+                            }
                             match result {
                                 Ok(()) => {
                                     if matches!(app.modal, Some(ActiveModal::AuthDialog { .. })) {
@@ -1270,6 +1288,15 @@ fn handle_left_click(app: &mut AppState, mouse: MouseEvent) {
                 }
             }
         }
+    }
+}
+
+fn accept_agent_probe(active_id: &mut Option<u64>, probe_id: u64) -> bool {
+    if *active_id == Some(probe_id) {
+        *active_id = None;
+        true
+    } else {
+        false
     }
 }
 

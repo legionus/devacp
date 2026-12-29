@@ -167,6 +167,8 @@ struct ActiveBoot {
 pub(crate) struct RuntimeManager {
     pub(crate) state: RuntimeState,
     generation: u64,
+    auth_attempt_seq: u64,
+    active_auth_attempt_id: Option<u64>,
     active_boot: Option<ActiveBoot>,
     cleanup_tasks: Vec<tokio::task::JoinHandle<()>>,
     pub(crate) agent_label: String,
@@ -221,6 +223,8 @@ impl RuntimeManager {
         Self {
             state: RuntimeState::Idle,
             generation: 0,
+            auth_attempt_seq: 0,
+            active_auth_attempt_id: None,
             active_boot: None,
             cleanup_tasks: Vec::new(),
             agent_label: cfg.agent_label,
@@ -571,12 +575,33 @@ impl RuntimeManager {
         self.drain_background_shutdowns().await;
     }
 
+    pub(crate) fn next_auth_attempt_id(&mut self) -> u64 {
+        self.auth_attempt_seq = self.auth_attempt_seq.wrapping_add(1);
+        let id = self.auth_attempt_seq;
+        self.active_auth_attempt_id = Some(id);
+        id
+    }
+
+    pub(crate) fn cancel_active_auth_attempt(&mut self) {
+        self.active_auth_attempt_id = None;
+    }
+
+    pub(crate) fn take_matching_auth_attempt(&mut self, attempt_id: u64) -> bool {
+        if self.active_auth_attempt_id == Some(attempt_id) {
+            self.active_auth_attempt_id = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) async fn close_active_session_and_shutdown(
         &mut self,
         app: &mut AppState,
         logger: &mut Option<SessionLogger>,
         delete_agent_session_on_exit: bool,
     ) {
+        self.cancel_active_auth_attempt();
         self.cancel_active_boot_background();
         let _ = self.cancel_inline_cmd();
         crate::tui::runner::events::flush_unlogged_items(app, logger);
@@ -620,6 +645,7 @@ impl RuntimeManager {
             return None;
         }
 
+        self.cancel_active_auth_attempt();
         crate::tui::runner::events::flush_unlogged_items(app, logger);
         app.stop_turn();
 
@@ -836,6 +862,7 @@ impl RuntimeManager {
             app.agent_status = "select agent".to_string();
             return;
         };
+        self.cancel_active_auth_attempt();
         self.cancel_active_boot_background();
         self.generation += 1;
         let generation = self.generation;

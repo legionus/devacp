@@ -1432,6 +1432,7 @@ async fn handle_modal_key_inner(
             }
 
             if is_cancel {
+                runtime_mgr.cancel_active_auth_attempt();
                 runtime_mgr.pending_action = None;
                 app.items.push(ChatItem::SystemNotice(
                     "Authentication cancelled.".to_string(),
@@ -1447,6 +1448,7 @@ async fn handle_modal_key_inner(
                         agent_label: runtime_mgr.agent_label.clone(),
                         preset: Box::new(preset.clone()),
                     };
+                    runtime_mgr.cancel_active_auth_attempt();
                     app.modal = Some(modal);
                     return Some(action);
                 }
@@ -1494,6 +1496,7 @@ async fn handle_modal_key_inner(
                             agent_label: runtime_mgr.agent_label.clone(),
                             preset: Box::new(preset.clone()),
                         };
+                        runtime_mgr.cancel_active_auth_attempt();
                         app.modal = Some(modal);
                         return Some(action);
                     }
@@ -1505,12 +1508,13 @@ async fn handle_modal_key_inner(
                     return None;
                 }
                 if let Some(client) = runtime_mgr.ready_client() {
+                    let attempt_id = runtime_mgr.next_auth_attempt_id();
                     *in_progress = Some(method.id.clone());
                     *error = None;
                     *auth_url = None;
                     output_lines.clear();
                     *scroll = 0;
-                    client.authenticate_async(method.id.clone());
+                    client.authenticate_async(attempt_id, method.id.clone());
                 } else {
                     *error = Some("ACP agent is not connected.".to_string());
                 }

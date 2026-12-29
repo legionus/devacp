@@ -1389,6 +1389,7 @@ pub(crate) enum AcpEvent {
         result: anyhow::Result<TurnOutcome, String>,
     },
     AuthFinished {
+        attempt_id: u64,
         method_id: String,
         result: anyhow::Result<(), String>,
     },

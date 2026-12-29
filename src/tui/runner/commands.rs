@@ -720,6 +720,7 @@ async fn handle_logout(app: &mut AppState, runtime_mgr: &RuntimeManager) {
 }
 
 fn open_auth_dialog(app: &mut AppState, runtime_mgr: &mut RuntimeManager) {
+    runtime_mgr.cancel_active_auth_attempt();
     let has_terminal_login = runtime_mgr.has_terminal_login();
     if let RuntimeState::Ready(rt) = &runtime_mgr.state {
         if !rt.init.auth_methods.is_empty() || has_terminal_login {
