@@ -5955,3 +5955,107 @@ fn elicitation_form_scroll_and_grapheme_truncation() {
         _ => panic!("expected Elicitation"),
     }
 }
+
+#[test]
+fn render_transcript_skips_hidden_thought_spacers_and_handles_spacer_at_scroll_offset() {
+    let (_tmp, mut app) = make_test_app();
+    app.show_thoughts = false;
+    app.items = vec![
+        ChatItem::user("first".into()),
+        ChatItem::thought("secret".into()),
+        ChatItem::assistant("second".into()),
+    ];
+    let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    term.draw(|f| render(f, &mut app)).unwrap();
+    let buf = term.backend().buffer();
+    let rows: Vec<String> = (0..12).map(|y| row_text(buf, y)).collect();
+    let first_y = rows
+        .iter()
+        .position(|r| r.contains("first"))
+        .expect("first");
+    let second_y = rows
+        .iter()
+        .position(|r| r.contains("second"))
+        .expect("second");
+    // Only a single blank spacer row should separate "first" and "second";
+    // the hidden ThoughtBlock between them must not add an extra blank row.
+    assert_eq!(
+        second_y - first_y,
+        2,
+        "unexpected gap between first ({first_y}) and second ({second_y}): {rows:?}"
+    );
+    assert!(rows[first_y + 1].trim().is_empty());
+
+    // Now test scrolling directly onto the spacer between two visible messages.
+    let (_tmp2, mut app2) = make_test_app();
+    app2.items = vec![
+        ChatItem::user("alpha".into()),
+        ChatItem::assistant("beta".into()),
+        ChatItem::user("gamma".into()),
+        ChatItem::assistant("delta".into()),
+        ChatItem::user("epsilon".into()),
+    ];
+    app2.auto_scroll = false;
+    app2.scroll_offset = 0;
+    let mut full = Terminal::new(TestBackend::new(80, 18)).unwrap();
+    full.draw(|f| render(f, &mut app2)).unwrap();
+    let fbuf = full.backend().buffer();
+    let beta_y = (0..18)
+        .find(|&y| row_text(fbuf, y).contains("beta"))
+        .expect("beta");
+    let spacer_y = beta_y - 1;
+    assert!(
+        row_text(fbuf, spacer_y).trim().is_empty(),
+        "expected blank spacer directly above beta at {spacer_y}"
+    );
+
+    app2.auto_scroll = false;
+    app2.scroll_offset = spacer_y as usize;
+    let mut small = Terminal::new(TestBackend::new(80, 8)).unwrap();
+    small.draw(|f| render(f, &mut app2)).unwrap();
+    let sbuf = small.backend().buffer();
+    let row0 = row_text(sbuf, 0);
+    let row1 = row_text(sbuf, 1);
+    assert!(
+        row0.chars().take(79).all(|c| c == ' '),
+        "expected spacer at row 0, got {row0:?}"
+    );
+    assert!(
+        row1.contains("beta"),
+        "expected beta at row 1, got {row1:?}"
+    );
+}
+
+#[test]
+fn highlight_search_matches_across_span_boundaries() {
+    use ratatui::style::{Modifier, Style};
+    use ratatui::text::{Line, Span};
+
+    let (_tmp, app) = make_test_app();
+    let theme = &app.theme;
+    let gutter_style = Style::default().fg(theme.chat_agent_gutter.color());
+    let mut lines = vec![Line::from(vec![
+        Span::styled("▎ ", gutter_style),
+        Span::styled("foo", Style::default().add_modifier(Modifier::BOLD)),
+        Span::raw("bar baz"),
+    ])];
+    chat::highlight_search_matches_in_lines(&mut lines, "foobar", theme);
+
+    let match_fg = theme.ui_search_match_fg.color();
+    let match_bg = theme.ui_search_match.color();
+    let spans = &lines[0].spans;
+    assert_eq!(spans[0].content.as_ref(), "▎ ");
+    assert_eq!(spans[0].style, gutter_style);
+
+    let mut matched_text = String::new();
+    let mut unmatched_body = String::new();
+    for sp in &spans[1..] {
+        if sp.style.fg == Some(match_fg) && sp.style.bg == Some(match_bg) {
+            matched_text.push_str(sp.content.as_ref());
+        } else {
+            unmatched_body.push_str(sp.content.as_ref());
+        }
+    }
+    assert_eq!(matched_text, "foobar");
+    assert_eq!(unmatched_body, " baz");
+}

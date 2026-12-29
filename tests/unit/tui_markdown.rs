@@ -180,3 +180,42 @@ fn wraps_vs16_emoji_headings_paragraphs_and_code_at_grapheme_width() {
         );
     }
 }
+
+#[test]
+fn wrap_styled_spans_preserves_link_and_strikethrough_style_on_spaces() {
+    let theme = Theme::default();
+
+    let mut link_lines = Vec::new();
+    render_markdown_lines(
+        "[click here](https://example.com)",
+        40,
+        &theme,
+        &mut link_lines,
+    );
+    let link_space_underlined = link_lines.iter().any(|l| {
+        l.spans.iter().any(|s| {
+            s.content.contains("click here") && s.style.add_modifier.contains(Modifier::UNDERLINED)
+        }) || l
+            .spans
+            .iter()
+            .any(|s| s.content.contains(' ') && s.style.add_modifier.contains(Modifier::UNDERLINED))
+    });
+    assert!(
+        link_space_underlined,
+        "expected space inside link to remain underlined: {link_lines:?}"
+    );
+
+    let mut strike_lines = Vec::new();
+    render_markdown_lines("~~old text~~", 40, &theme, &mut strike_lines);
+    let strike_space_crossed = strike_lines.iter().any(|l| {
+        l.spans.iter().any(|s| {
+            s.content.contains("old text") && s.style.add_modifier.contains(Modifier::CROSSED_OUT)
+        }) || l.spans.iter().any(|s| {
+            s.content.contains(' ') && s.style.add_modifier.contains(Modifier::CROSSED_OUT)
+        })
+    });
+    assert!(
+        strike_space_crossed,
+        "expected space inside strikethrough to remain crossed out: {strike_lines:?}"
+    );
+}
