@@ -2370,3 +2370,66 @@ fn prepare_and_apply_detect_concurrent_lost_updates() {
         "user v2\n"
     );
 }
+
+#[tokio::test]
+async fn git_commit_unborn_branch_with_paths_preserves_other_staged_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let git_init = Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    assert!(git_init.success());
+    for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com")] {
+        assert!(
+            Command::new("git")
+                .args(["config", k, v])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
+    std::fs::write(dir.path().join("other.txt"), "staged\n").unwrap();
+    assert!(
+        Command::new("git")
+            .args(["add", "--", "other.txt"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let repo = Arc::new(RepoContext::discover(Some(dir.path())).unwrap());
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            ..Default::default()
+        },
+    ));
+
+    reg.call_tool_async(
+        "git_commit",
+        json!({ "message": "initial a only", "paths": ["a.txt"] }),
+    )
+    .await
+    .unwrap();
+
+    let committed = repo
+        .run_git(&[
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "HEAD",
+        ])
+        .unwrap();
+    assert_eq!(committed.trim(), "a.txt");
+
+    let status = repo.run_git(&["status", "--porcelain=v1"]).unwrap();
+    assert_eq!(status.trim(), "A  other.txt");
+}

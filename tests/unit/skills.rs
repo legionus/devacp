@@ -295,3 +295,16 @@ fn skill_reads_block_ssh_gnupg_and_symlinks_via_cap_std() {
     assert_eq!(rel, "SKILL.md");
     assert!(body.contains("Body"));
 }
+
+#[test]
+fn read_bounded_utf8_file_truncates_on_scalar_boundary_without_replacement_char() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("utf8.txt");
+    // "ab" (2 bytes) + '😀' (4 bytes) = 6 bytes; cap at 4 bytes cuts inside emoji.
+    std::fs::write(&p, "ab😀").unwrap();
+    let file = std::fs::File::open(&p).unwrap();
+    let (content, truncated) = read_bounded_utf8_file(file, "utf8.txt", 4).unwrap();
+    assert!(truncated);
+    assert_eq!(content, "ab");
+    assert!(!content.contains('\u{FFFD}'));
+}

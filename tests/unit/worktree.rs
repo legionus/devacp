@@ -67,4 +67,21 @@ fn creates_lists_and_validates_worktree_names_and_refs() {
 
     // Existing destination must be rejected cleanly.
     assert!(create_worktree(&repo, "feat/patch-2", None, Some(&dest)).is_err());
+
+    // Relative custom_path resolves against cwd (not repo.root) before git worktree add.
+    let cwd = std::env::current_dir().unwrap();
+    let rel_target = custom_dir.path().join("rel-ws");
+    let mut rel_path = PathBuf::new();
+    for _ in cwd.components() {
+        rel_path.push("..");
+    }
+    for comp in rel_target.components() {
+        if let std::path::Component::Normal(seg) = comp {
+            rel_path.push(seg);
+        }
+    }
+    assert!(rel_path.is_relative());
+    let created_rel = create_worktree(&repo, "feat/rel-1", Some("HEAD"), Some(&rel_path)).unwrap();
+    assert!(created_rel.is_absolute());
+    assert_eq!(created_rel, std::fs::canonicalize(&rel_target).unwrap());
 }

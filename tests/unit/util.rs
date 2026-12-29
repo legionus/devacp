@@ -157,3 +157,30 @@ async fn sigterm_watcher_registers_both_sigterm_and_sighup() {
     assert!(watcher.inner.is_some());
     assert!(watcher.sighup.is_some());
 }
+
+#[test]
+fn trim_incomplete_utf8_tail_preserves_complete_and_cuts_partial_sequences() {
+    assert_eq!(trim_incomplete_utf8_tail(b""), 0);
+    assert_eq!(trim_incomplete_utf8_tail(b"ascii"), 5);
+
+    // 2-byte 'é' (0xC3 0xA9)
+    assert_eq!(trim_incomplete_utf8_tail(&[b'x', 0xC3]), 1);
+    assert_eq!(trim_incomplete_utf8_tail(&[b'x', 0xC3, 0xA9]), 3);
+
+    // 3-byte '€' (0xE2 0x82 0xAC)
+    assert_eq!(trim_incomplete_utf8_tail(&[b'x', 0xE2]), 1);
+    assert_eq!(trim_incomplete_utf8_tail(&[b'x', 0xE2, 0x82]), 1);
+    assert_eq!(trim_incomplete_utf8_tail(&[b'x', 0xE2, 0x82, 0xAC]), 4);
+
+    // 4-byte '😀' (0xF0 0x9F 0x98 0x80)
+    assert_eq!(trim_incomplete_utf8_tail(&[b'x', 0xF0]), 1);
+    assert_eq!(trim_incomplete_utf8_tail(&[b'x', 0xF0, 0x9F]), 1);
+    assert_eq!(trim_incomplete_utf8_tail(&[b'x', 0xF0, 0x9F, 0x98]), 1);
+    assert_eq!(
+        trim_incomplete_utf8_tail(&[b'x', 0xF0, 0x9F, 0x98, 0x80]),
+        5
+    );
+
+    // Invalid trailing byte is left as-is for lossy decoding.
+    assert_eq!(trim_incomplete_utf8_tail(&[b'x', 0xFF]), 2);
+}

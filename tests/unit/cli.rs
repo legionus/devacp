@@ -536,3 +536,26 @@ fn parses_system_df_and_prune_cli_flags() {
     };
     assert_eq!(resolve_prune_categories(&args).len(), 8);
 }
+
+#[test]
+fn read_new_log_bytes_holds_back_incomplete_utf8_tail_until_complete() {
+    use std::io::Write;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("console.log");
+    let emoji = "😀".as_bytes();
+    assert_eq!(emoji.len(), 4);
+
+    // First write: only first 2 bytes of emoji -> must wait without advancing offset.
+    std::fs::write(&log, &emoji[..2]).unwrap();
+    let mut offset = 0u64;
+    assert_eq!(read_new_log_bytes(&log, &mut offset), None);
+    assert_eq!(offset, 0);
+
+    // Second write: remaining 2 bytes complete the emoji cleanly.
+    let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    f.write_all(&emoji[2..]).unwrap();
+    f.flush().unwrap();
+    assert_eq!(read_new_log_bytes(&log, &mut offset), Some("😀".into()));
+    assert_eq!(offset, 4);
+}
