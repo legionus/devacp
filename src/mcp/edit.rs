@@ -8,11 +8,12 @@ use crate::repo::RepoContext;
 use crate::tool_display::{
     ToolDisplay, ToolDisplayBody, build_lcs_edit_diff, build_write_file_diff,
 };
+use crate::util::{Sha256, sha256_hex};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::io::{ErrorKind, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -136,6 +137,13 @@ pub(crate) fn prepare_repo_edit(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum ExpectedFileState {
+    MustNotExist,
+    Sha256 { digest: String },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum PreparedFileOp {
@@ -143,6 +151,8 @@ pub(crate) enum PreparedFileOp {
         rel_path: String,
         content: String,
         summary_note: Option<String>,
+        #[serde(default)]
+        expected_state: Option<ExpectedFileState>,
     },
     Delete {
         rel_path: String,
@@ -187,6 +197,23 @@ fn clamp_preview(raw: &str) -> String {
     out
 }
 
+fn hash_std_file(file: &mut std::fs::File, rel_path: &str) -> Result<String, ToolError> {
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| {
+            ToolError::Execution(format!("Failed to read '{rel_path}' for hashing: {e}"))
+        })?;
+        if n == 0 {
+            break;
+        }
+        if let Some(chunk) = buf.get(..n) {
+            hasher.update(chunk);
+        }
+    }
+    Ok(hasher.finalize_hex())
+}
+
 fn prepare_write_file(
     repo: &RepoContext,
     args: WriteFileInput,
@@ -200,10 +227,14 @@ fn prepare_write_file(
         )));
     }
     let rel_path = repo.relative_display(&abs_path);
-    let action = if abs_path.exists() {
-        "Overwrite"
+    let (action, expected_state) = if abs_path.exists() {
+        let mut existing = repo
+            .open_public_file(&abs_path, None)
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+        let digest = hash_std_file(&mut existing, &rel_path)?;
+        ("Overwrite", Some(ExpectedFileState::Sha256 { digest }))
     } else {
-        "Create"
+        ("Create", Some(ExpectedFileState::MustNotExist))
     };
     let line_count = args.content.lines().count();
     let mut preview = format!(
@@ -232,6 +263,7 @@ fn prepare_write_file(
             rel_path: rel_path.clone(),
             content: args.content,
             summary_note: Some(format!("{line_count} lines")),
+            expected_state,
         }],
         approval_title: format!("{action} {rel_path}"),
         diff_preview: clamp_preview(&preview),
@@ -489,6 +521,9 @@ fn prepare_edit(repo: &RepoContext, args: EditFileInput) -> Result<PreparedWrite
             rel_path,
             content: updated,
             summary_note: Some(summary_note),
+            expected_state: Some(ExpectedFileState::Sha256 {
+                digest: sha256_hex(original.as_bytes()),
+            }),
         }],
         approval_title,
         diff_preview: clamp_preview(&preview),
@@ -634,18 +669,46 @@ fn verify_existing_parent_inside_root(
     verify_parent_inside_root(root_dir, repo, rel_path, false)
 }
 
+fn hash_cap_file(
+    parent_dir: &cap_std::fs::Dir,
+    file_name: &OsStr,
+    rel_path: &str,
+    expected_meta: &cap_std::fs::Metadata,
+) -> Result<String, ToolError> {
+    let file = parent_dir
+        .open(file_name)
+        .map_err(|e| ToolError::Execution(format!("Failed to open '{rel_path}': {e}")))?;
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt as _;
+        let opened_meta = file.metadata().map_err(|e| {
+            ToolError::Execution(format!("Failed to verify opened '{rel_path}': {e}"))
+        })?;
+        if expected_meta.dev() != opened_meta.dev() || expected_meta.ino() != opened_meta.ino() {
+            return Err(ToolError::Execution(format!(
+                "File '{rel_path}' changed concurrently while verifying; re-read and retry"
+            )));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = expected_meta;
+    let mut std_file = file.into_std();
+    hash_std_file(&mut std_file, rel_path)
+}
+
 fn write_file_atomically_no_symlink(
     parent_dir: &cap_std::fs::Dir,
     file_name: &OsStr,
     rel_path: &str,
     bytes: &[u8],
+    expected_state: Option<&ExpectedFileState>,
 ) -> Result<(), ToolError> {
     if crate::repo::is_forbidden_component(file_name) {
         return Err(ToolError::Execution(format!(
             "Refusing to write forbidden path '{rel_path}'"
         )));
     }
-    let existing_perms = match parent_dir.symlink_metadata(file_name) {
+    let existing_meta = match parent_dir.symlink_metadata(file_name) {
         Ok(meta) if meta.file_type().is_symlink() => {
             return Err(ToolError::Execution(format!(
                 "Target '{rel_path}' is a symbolic link"
@@ -656,7 +719,7 @@ fn write_file_atomically_no_symlink(
                 "Target '{rel_path}' is a directory"
             )));
         }
-        Ok(meta) => Some(meta.permissions()),
+        Ok(meta) => Some(meta),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => {
             return Err(ToolError::Execution(format!(
@@ -664,6 +727,28 @@ fn write_file_atomically_no_symlink(
             )));
         }
     };
+
+    match (expected_state, &existing_meta) {
+        (Some(ExpectedFileState::MustNotExist), Some(_)) => {
+            return Err(ToolError::Execution(format!(
+                "File '{rel_path}' was created concurrently while awaiting approval; re-read and retry"
+            )));
+        }
+        (Some(ExpectedFileState::Sha256 { .. }), None) => {
+            return Err(ToolError::Execution(format!(
+                "File '{rel_path}' was removed while awaiting approval; re-read and retry"
+            )));
+        }
+        (Some(ExpectedFileState::Sha256 { digest }), Some(meta)) => {
+            let actual = hash_cap_file(parent_dir, file_name, rel_path, meta)?;
+            if actual != *digest {
+                return Err(ToolError::Execution(format!(
+                    "File '{rel_path}' changed on disk while awaiting approval; re-read and retry"
+                )));
+            }
+        }
+        (Some(ExpectedFileState::MustNotExist), None) | (None, _) => {}
+    }
 
     let tmp_name = format!(".devacp-tmp-{}", Uuid::new_v4());
     let write_res = (|| -> Result<(), ToolError> {
@@ -676,8 +761,8 @@ fn write_file_atomically_no_symlink(
             ToolError::Execution(format!("Failed to write temp file for '{rel_path}': {e}"))
         })?;
         drop(tmp_file);
-        if let Some(perms) = existing_perms {
-            let _ = parent_dir.set_permissions(&tmp_name, perms);
+        if let Some(ref meta) = existing_meta {
+            let _ = parent_dir.set_permissions(&tmp_name, meta.permissions());
         }
         match parent_dir.symlink_metadata(file_name) {
             Ok(meta) if meta.file_type().is_symlink() => {
@@ -690,8 +775,32 @@ fn write_file_atomically_no_symlink(
                     "Target '{rel_path}' is a directory"
                 )));
             }
-            Ok(_) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Ok(meta) => {
+                if matches!(expected_state, Some(ExpectedFileState::MustNotExist)) {
+                    return Err(ToolError::Execution(format!(
+                        "File '{rel_path}' was created concurrently while awaiting approval; re-read and retry"
+                    )));
+                }
+                #[cfg(unix)]
+                if matches!(expected_state, Some(ExpectedFileState::Sha256 { .. }))
+                    && let Some(ref prev) = existing_meta
+                {
+                    use cap_std::fs::MetadataExt as _;
+                    if prev.dev() != meta.dev() || prev.ino() != meta.ino() {
+                        return Err(ToolError::Execution(format!(
+                            "File '{rel_path}' changed on disk while awaiting approval; re-read and retry"
+                        )));
+                    }
+                }
+                let _ = meta;
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                if matches!(expected_state, Some(ExpectedFileState::Sha256 { .. })) {
+                    return Err(ToolError::Execution(format!(
+                        "File '{rel_path}' was removed while awaiting approval; re-read and retry"
+                    )));
+                }
+            }
             Err(e) => {
                 return Err(ToolError::Execution(format!(
                     "Failed to inspect '{rel_path}': {e}"
@@ -775,6 +884,7 @@ pub(crate) fn apply_prepared_ops_blocking(
                 rel_path,
                 content,
                 summary_note,
+                expected_state,
             } => {
                 let (parent_dir, file_name) =
                     ensure_parent_inside_root(&root_dir, repo, &rel_path)?;
@@ -783,6 +893,7 @@ pub(crate) fn apply_prepared_ops_blocking(
                     &file_name,
                     &rel_path,
                     content.as_bytes(),
+                    expected_state.as_ref(),
                 )?;
                 match summary_note {
                     Some(note) => written.push(format!("{rel_path} ({note})")),

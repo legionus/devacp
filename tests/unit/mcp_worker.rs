@@ -735,6 +735,7 @@ async fn edit_worker_auto_restarts_safely_without_replaying_in_flight_apply_and_
                                 rel_path: "src/lib.rs".to_string(),
                                 content: "ok\n".to_string(),
                                 summary_note: None,
+                                expected_state: None,
                             }],
                             approval_title: "Write src/lib.rs".to_string(),
                             diff_preview: "+ ok".to_string(),
