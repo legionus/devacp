@@ -434,18 +434,18 @@ impl McpPermissionGate for DenyAllGate {
 pub(crate) type McpApprovalEnvelope = (McpApprovalRequest, oneshot::Sender<McpApprovalDecision>);
 
 pub(crate) struct ChannelPermissionGate {
-    tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
+    tx: mpsc::Sender<McpApprovalEnvelope>,
     policy: Arc<RwLock<McpPermissionPolicy>>,
 }
 
 impl ChannelPermissionGate {
     #[cfg(test)]
-    pub(crate) fn new(tx: mpsc::UnboundedSender<McpApprovalEnvelope>) -> Self {
+    pub(crate) fn new(tx: mpsc::Sender<McpApprovalEnvelope>) -> Self {
         Self::with_policy(tx, Arc::new(RwLock::new(McpPermissionPolicy::default())))
     }
 
     pub(crate) fn with_policy(
-        tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
+        tx: mpsc::Sender<McpApprovalEnvelope>,
         policy: Arc<RwLock<McpPermissionPolicy>>,
     ) -> Self {
         Self { tx, policy }
@@ -464,7 +464,7 @@ impl McpPermissionGate for ChannelPermissionGate {
                 return McpApprovalDecision::Approved;
             }
             let (reply_tx, reply_rx) = oneshot::channel();
-            if self.tx.send((req, reply_tx)).is_err() {
+            if self.tx.send((req, reply_tx)).await.is_err() {
                 return McpApprovalDecision::Denied("TUI approval channel is closed".to_string());
             }
             reply_rx

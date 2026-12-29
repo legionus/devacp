@@ -282,7 +282,7 @@ async fn pending_approval_transitions_to_finished_denied_and_cancelled_with_wait
     let (_dir, repo) = init_repo();
     let session = local_env(&repo);
     let registry = Arc::new(SandboxJobRegistry::new());
-    let (tx, mut rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
+    let (tx, mut rx) = mpsc::channel::<McpApprovalEnvelope>(64);
     let gate: Arc<dyn crate::mcp::gate::McpPermissionGate> =
         Arc::new(ChannelPermissionGate::new(tx));
 

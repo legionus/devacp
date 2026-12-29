@@ -168,8 +168,8 @@ async fn pending_chat_actions_cover_new_attach_continue_fork_rebuild_mode_model_
     assert!(!close_or_delete_acp_session(&client, &init, "acp-new-1", false).await);
 
     // 7. drain_attach_meta_updates helper.
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    tx.send(AcpEvent::SessionUpdate {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    tx.try_send(AcpEvent::SessionUpdate {
         session_id: Some("s1".into()),
         update: SessionUpdate::CurrentModeUpdate {
             current_mode_id: "plan".into(),
@@ -368,16 +368,16 @@ fn drain_attach_meta_updates_preserves_non_replay_events_and_filters_replay() {
 
     let (_tmp, _store, mut app, _mgr) = setup_runner_harness();
     app.session_id = "s1".into();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
 
     // Replay update for target session: dropped.
-    tx.send(AcpEvent::SessionUpdate {
+    tx.try_send(AcpEvent::SessionUpdate {
         session_id: Some("s1".into()),
         update: SessionUpdate::AgentMessageChunk("replayed".into()),
     })
     .unwrap();
     // Metadata update for a foreign session: dropped.
-    tx.send(AcpEvent::SessionUpdate {
+    tx.try_send(AcpEvent::SessionUpdate {
         session_id: Some("other".into()),
         update: SessionUpdate::CurrentModeUpdate {
             current_mode_id: "wrong".into(),
@@ -385,14 +385,14 @@ fn drain_attach_meta_updates_preserves_non_replay_events_and_filters_replay() {
     })
     .unwrap();
     // Non-replay SessionUpdates for target session: kept.
-    tx.send(AcpEvent::SessionUpdate {
+    tx.try_send(AcpEvent::SessionUpdate {
         session_id: Some("s1".into()),
         update: SessionUpdate::CurrentModeUpdate {
             current_mode_id: "plan".into(),
         },
     })
     .unwrap();
-    tx.send(AcpEvent::SessionUpdate {
+    tx.try_send(AcpEvent::SessionUpdate {
         session_id: Some("s1".into()),
         update: SessionUpdate::PlanUpdate(PlanUpdate {
             plan_id: "p1".into(),
@@ -406,7 +406,7 @@ fn drain_attach_meta_updates_preserves_non_replay_events_and_filters_replay() {
         }),
     })
     .unwrap();
-    tx.send(AcpEvent::SessionUpdate {
+    tx.try_send(AcpEvent::SessionUpdate {
         session_id: Some("s1".into()),
         update: SessionUpdate::SessionNotice {
             title: "note".into(),
@@ -417,7 +417,7 @@ fn drain_attach_meta_updates_preserves_non_replay_events_and_filters_replay() {
     .unwrap();
     // Non-SessionUpdate ACP events: kept.
     let (perm_tx, mut perm_rx) = tokio::sync::oneshot::channel::<PermissionOutcome>();
-    tx.send(AcpEvent::PermissionRequest {
+    tx.try_send(AcpEvent::PermissionRequest {
         req: PermissionRequest {
             session_id: Some("s1".into()),
             tool_call: PermissionToolCall {
@@ -431,7 +431,7 @@ fn drain_attach_meta_updates_preserves_non_replay_events_and_filters_replay() {
     })
     .unwrap();
     let (elicit_tx, _elicit_rx) = tokio::sync::oneshot::channel::<ElicitationOutcome>();
-    tx.send(AcpEvent::ElicitationRequest {
+    tx.try_send(AcpEvent::ElicitationRequest {
         req: ElicitationRequest {
             session_id: Some("s1".into()),
             tool_call_id: None,
@@ -446,15 +446,16 @@ fn drain_attach_meta_updates_preserves_non_replay_events_and_filters_replay() {
         reply: elicit_tx,
     })
     .unwrap();
-    tx.send(AcpEvent::QuotaExceeded(QuotaExceededInfo {
+    tx.try_send(AcpEvent::QuotaExceeded(QuotaExceededInfo {
         message: "limit hit".into(),
         pool_id: None,
         meter_id: None,
         resets_at: None,
     }))
     .unwrap();
-    tx.send(AcpEvent::StderrLine("warn line".into())).unwrap();
-    tx.send(AcpEvent::AgentExited {
+    tx.try_send(AcpEvent::StderrLine("warn line".into()))
+        .unwrap();
+    tx.try_send(AcpEvent::AgentExited {
         reason: Some("crashed".into()),
     })
     .unwrap();

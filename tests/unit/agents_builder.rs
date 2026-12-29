@@ -141,7 +141,7 @@ async fn pump_build_stream_sanitizes_and_writes_raw_log() {
     let log_dir = tempfile::tempdir().unwrap();
     let log_path = log_dir.path().join("stream.log");
     let log = open_build_log(&log_path);
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::channel(256);
 
     let input = b"\x1b[32mStep 1\x1b[0m\n   \nStep 2\n";
     pump_build_stream(&input[..], log, tx).await;
@@ -160,7 +160,7 @@ async fn pump_build_stream_sanitizes_and_writes_raw_log() {
 
 #[tokio::test]
 async fn pump_build_stream_continues_after_overlong_line() {
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::channel(256);
     let mut input = vec![b'a'; MAX_BUILD_LOG_LINE_BYTES + 128];
     input.push(b'\n');
     input.extend_from_slice(b"after-long\n");

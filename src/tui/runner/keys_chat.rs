@@ -334,10 +334,12 @@ async fn handle_inline_sandbox_command(
                 crate::sanitize::sanitize_single_line(&e.to_string())
             ),
         };
-        let _ = pipe_tx.send(crate::tui::runner::runtime::PipeDoneMsg {
-            session_id,
-            summary,
-        });
+        let _ = pipe_tx
+            .send(crate::tui::runner::runtime::PipeDoneMsg {
+                session_id,
+                summary,
+            })
+            .await;
     });
     runtime_mgr.set_inline_cmd_task(handle);
 }

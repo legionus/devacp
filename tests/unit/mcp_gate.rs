@@ -210,7 +210,7 @@ async fn channel_gate_with_policy_short_circuits_only_matching_targets() {
         "cargo".into(),
         "test".into(),
     ]])));
-    let (tx, mut rx) = mpsc::unbounded_channel();
+    let (tx, mut rx) = mpsc::channel(64);
     let gate = ChannelPermissionGate::with_policy(tx, Arc::clone(&policy));
 
     let matched = gate

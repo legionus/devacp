@@ -129,12 +129,13 @@ fn build_embedded_mcp_descriptor_and_stderr_context_helpers() {
         other => panic!("expected stdio spec, got {other:?}"),
     }
 
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    tx.send(AcpEvent::StderrLine("\x1b[31mboom\x1b[0m".into()))
+    let (tx, mut rx) = mpsc::channel(64);
+    tx.try_send(AcpEvent::StderrLine("\x1b[31mboom\x1b[0m".into()))
         .unwrap();
-    tx.send(AcpEvent::StderrLine("   ".into())).unwrap();
+    tx.try_send(AcpEvent::StderrLine("   ".into())).unwrap();
     for i in 0..45 {
-        tx.send(AcpEvent::StderrLine(format!("line-{i}"))).unwrap();
+        tx.try_send(AcpEvent::StderrLine(format!("line-{i}")))
+            .unwrap();
     }
     let lines = drain_recent_stderr(&mut rx);
     assert_eq!(lines.len(), MAX_STDERR_CONTEXT_LINES);

@@ -39,9 +39,9 @@ pub(crate) struct RepoRuntime {
     pub(crate) agent_label: String,
     pub(crate) runtime_kind: AgentRuntime,
     pub(crate) client: Arc<AcpClient>,
-    pub(crate) event_rx: mpsc::UnboundedReceiver<AcpEvent>,
-    pub(crate) mcp_approval_rx: mpsc::UnboundedReceiver<McpApprovalEnvelope>,
-    pub(crate) mcp_tool_rx: mpsc::UnboundedReceiver<McpToolEvent>,
+    pub(crate) event_rx: mpsc::Receiver<AcpEvent>,
+    pub(crate) mcp_approval_rx: mpsc::Receiver<McpApprovalEnvelope>,
+    pub(crate) mcp_tool_rx: mpsc::Receiver<McpToolEvent>,
     pub(crate) init: InitializeResult,
     pub(crate) attached_servers: Vec<McpServerSpec>,
     pub(crate) mcp_label: String,
@@ -51,17 +51,17 @@ pub(crate) struct RepoRuntime {
     pub(crate) sandbox: SharedSandbox,
     pub(crate) sandbox_state: Option<AtomicSandboxState>,
     pub(crate) sandbox_platform: Option<SharedSandboxPlatform>,
-    pub(crate) approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
-    pub(crate) mcp_tool_tx: mpsc::UnboundedSender<McpToolEvent>,
+    pub(crate) approval_tx: mpsc::Sender<McpApprovalEnvelope>,
+    pub(crate) mcp_tool_tx: mpsc::Sender<McpToolEvent>,
     pub(crate) mcp_policy: Arc<std::sync::RwLock<McpPermissionPolicy>>,
 }
 
 pub(crate) struct PreservedRepoInfra {
     pub(crate) mcp_server: Option<EmbeddedHttpMcp>,
-    pub(crate) mcp_approval_rx: mpsc::UnboundedReceiver<McpApprovalEnvelope>,
-    pub(crate) approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
-    pub(crate) mcp_tool_rx: mpsc::UnboundedReceiver<McpToolEvent>,
-    pub(crate) mcp_tool_tx: mpsc::UnboundedSender<McpToolEvent>,
+    pub(crate) mcp_approval_rx: mpsc::Receiver<McpApprovalEnvelope>,
+    pub(crate) approval_tx: mpsc::Sender<McpApprovalEnvelope>,
+    pub(crate) mcp_tool_rx: mpsc::Receiver<McpToolEvent>,
+    pub(crate) mcp_tool_tx: mpsc::Sender<McpToolEvent>,
     pub(crate) mcp_policy: Arc<std::sync::RwLock<McpPermissionPolicy>>,
     pub(crate) checkpoints: Arc<Mutex<CheckpointManager>>,
     pub(crate) sandbox: SharedSandbox,
@@ -189,10 +189,10 @@ pub(crate) struct RuntimeManager {
     pub(crate) project_defaults: ProjectRuntimeDefaults,
     pub(crate) config_path: Option<PathBuf>,
     restart_budget: RestartBudget,
-    boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
-    pub(crate) pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
+    boot_tx: mpsc::Sender<RuntimeBootMsg>,
+    pub(crate) pipe_tx: mpsc::Sender<PipeDoneMsg>,
     inline_cmd_task: Option<tokio::task::JoinHandle<()>>,
-    sandbox_err_tx: mpsc::UnboundedSender<SandboxStartError>,
+    sandbox_err_tx: mpsc::Sender<SandboxStartError>,
     pub(crate) pending_action: Option<PendingChatAction>,
 }
 
@@ -212,9 +212,9 @@ pub(crate) struct RuntimeManagerConfig {
     pub(crate) sandbox_cfg: Option<(String, Arc<SandboxConfig>)>,
     pub(crate) project_defaults: ProjectRuntimeDefaults,
     pub(crate) config_path: Option<PathBuf>,
-    pub(crate) boot_tx: mpsc::UnboundedSender<RuntimeBootMsg>,
-    pub(crate) pipe_tx: mpsc::UnboundedSender<PipeDoneMsg>,
-    pub(crate) sandbox_err_tx: mpsc::UnboundedSender<SandboxStartError>,
+    pub(crate) boot_tx: mpsc::Sender<RuntimeBootMsg>,
+    pub(crate) pipe_tx: mpsc::Sender<PipeDoneMsg>,
+    pub(crate) sandbox_err_tx: mpsc::Sender<SandboxStartError>,
 }
 
 impl RuntimeManager {
@@ -910,11 +910,13 @@ impl RuntimeManager {
                 cancel_rx,
             })
             .await;
-            let _ = tx.send(RuntimeBootMsg {
-                generation,
-                repo_root,
-                result,
-            });
+            let _ = tx
+                .send(RuntimeBootMsg {
+                    generation,
+                    repo_root,
+                    result,
+                })
+                .await;
         });
         self.active_boot = Some(ActiveBoot {
             generation,
@@ -967,7 +969,7 @@ pub(crate) struct RepoBootParams {
     pub(crate) skills_dir: Option<PathBuf>,
     pub(crate) sandbox_allow_commands: Vec<Vec<String>>,
     pub(crate) container_build: AgentBuildConfig,
-    pub(crate) sandbox_err_tx: mpsc::UnboundedSender<SandboxStartError>,
+    pub(crate) sandbox_err_tx: mpsc::Sender<SandboxStartError>,
     pub(crate) config_path: Option<PathBuf>,
     pub(crate) preserved: Option<PreservedRepoInfra>,
     pub(crate) cancel_rx: watch::Receiver<bool>,
@@ -975,10 +977,10 @@ pub(crate) struct RepoBootParams {
 
 struct BootInfra {
     existing_mcp: Option<EmbeddedHttpMcp>,
-    mcp_approval_rx: mpsc::UnboundedReceiver<McpApprovalEnvelope>,
-    approval_tx: mpsc::UnboundedSender<McpApprovalEnvelope>,
-    mcp_tool_rx: mpsc::UnboundedReceiver<McpToolEvent>,
-    mcp_tool_tx: mpsc::UnboundedSender<McpToolEvent>,
+    mcp_approval_rx: mpsc::Receiver<McpApprovalEnvelope>,
+    approval_tx: mpsc::Sender<McpApprovalEnvelope>,
+    mcp_tool_rx: mpsc::Receiver<McpToolEvent>,
+    mcp_tool_tx: mpsc::Sender<McpToolEvent>,
     mcp_policy: Arc<std::sync::RwLock<McpPermissionPolicy>>,
     checkpoints: Arc<Mutex<CheckpointManager>>,
     sandbox: SharedSandbox,
@@ -1041,8 +1043,8 @@ pub(crate) async fn boot_repo_runtime(
             let state = active.as_ref().map(|a| a.live_state.clone());
             let platform = active.as_ref().map(|a| a.platform.clone());
             let sandbox = new_shared_sandbox(active);
-            let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
-            let (mcp_tool_tx, mcp_tool_rx) = mpsc::unbounded_channel();
+            let (approval_tx, mcp_approval_rx) = mpsc::channel(64);
+            let (mcp_tool_tx, mcp_tool_rx) = mpsc::channel(256);
             let mcp_policy = Arc::new(std::sync::RwLock::new(McpPermissionPolicy::new(
                 sandbox_allow_commands,
             )));

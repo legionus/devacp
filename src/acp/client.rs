@@ -5,7 +5,9 @@ use crate::acp::elicitation::ElicitationOutcome;
 use crate::acp::launcher::AgentLaunchSpec;
 #[cfg(test)]
 use crate::acp::launcher::build_agent_launch_spec;
-use crate::acp::rpc::{IncomingRpc, JsonRpcTransport, RpcIdKey, TransportEvent};
+use crate::acp::rpc::{
+    IncomingRpc, JsonRpcTransport, RpcIdKey, TransportEvent, deliver_events_nonblocking,
+};
 pub(crate) use crate::acp::types::AcpEvent;
 use crate::acp::types::{
     ACP_ERROR_UNSUPPORTED_VERSION, AcpRpcError, ConfigOptionValue, InitializeResult,
@@ -31,6 +33,7 @@ const ACP_SESSION_LIFECYCLE_TIMEOUT: Duration = Duration::from_secs(90);
 const ACP_CONTROL_RPC_TIMEOUT: Duration = Duration::from_secs(15);
 const ACP_CLOSE_RPC_TIMEOUT: Duration = Duration::from_secs(3);
 const ACP_QUOTA_RPC_TIMEOUT: Duration = Duration::from_secs(5);
+const ACP_EVENT_CHANNEL_CAPACITY: usize = 256;
 
 struct PendingPrompt {
     session_id: String,
@@ -46,7 +49,7 @@ struct IncomingDispatchCtx {
     active_v2_turns: HashSet<String>,
     pending_prompts: PendingPromptMap,
     pending_incoming_cancels: PendingCancelMap,
-    event_tx: mpsc::UnboundedSender<AcpEvent>,
+    event_tx: mpsc::Sender<AcpEvent>,
 }
 
 pub(crate) struct AcpClient {
@@ -54,7 +57,7 @@ pub(crate) struct AcpClient {
     dialect: Arc<RwLock<AcpDialect>>,
     pending_prompts: PendingPromptMap,
     forced_version: Option<AcpVersion>,
-    event_tx: mpsc::UnboundedSender<AcpEvent>,
+    event_tx: mpsc::Sender<AcpEvent>,
 }
 
 impl AcpClient {
@@ -62,16 +65,16 @@ impl AcpClient {
     pub(crate) fn spawn(
         preset: &AgentPreset,
         cwd: &std::path::Path,
-    ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<AcpEvent>)> {
+    ) -> Result<(Arc<Self>, mpsc::Receiver<AcpEvent>)> {
         let spec = build_agent_launch_spec("agent", preset, cwd, None)?;
         Self::spawn_spec(&spec)
     }
 
     pub(crate) fn spawn_spec(
         spec: &AgentLaunchSpec,
-    ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<AcpEvent>)> {
+    ) -> Result<(Arc<Self>, mpsc::Receiver<AcpEvent>)> {
         let (transport, mut transport_rx) = JsonRpcTransport::spawn_spec(spec)?;
-        let (event_tx, event_rx) = mpsc::unbounded_channel::<AcpEvent>();
+        let (event_tx, event_rx) = mpsc::channel::<AcpEvent>(ACP_EVENT_CHANNEL_CAPACITY);
         let forced_version = spec.preferred_acp_version;
         let initial_dialect = forced_version
             .map(AcpDialect::from_version)
@@ -94,13 +97,13 @@ impl AcpClient {
                 match ev {
                     TransportEvent::Incoming(rpc) => {
                         let active = *dispatch_dialect.read().unwrap_or_else(|e| e.into_inner());
-                        handle_incoming_rpc(&mut dispatch_ctx, active, rpc);
+                        handle_incoming_rpc(&mut dispatch_ctx, active, rpc).await;
                     }
                     TransportEvent::Response { id, result } => {
-                        handle_prompt_response(&mut dispatch_ctx, id, result);
+                        handle_prompt_response(&mut dispatch_ctx, id, result).await;
                     }
                     TransportEvent::StderrLine(line) => {
-                        let _ = dispatch_ctx.event_tx.send(AcpEvent::StderrLine(line));
+                        let _ = dispatch_ctx.event_tx.send(AcpEvent::StderrLine(line)).await;
                     }
                     TransportEvent::Closed { reason } => {
                         dispatch_ctx.active_v2_turns.clear();
@@ -114,7 +117,10 @@ impl AcpClient {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .clear();
-                        let _ = dispatch_ctx.event_tx.send(AcpEvent::AgentExited { reason });
+                        let _ = dispatch_ctx
+                            .event_tx
+                            .send(AcpEvent::AgentExited { reason })
+                            .await;
                         break;
                     }
                 }
@@ -305,10 +311,13 @@ impl AcpClient {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&id);
             if removed.is_some() {
-                let _ = self.event_tx.send(AcpEvent::TurnFinished {
-                    session_id,
-                    result: Err(err.to_string()),
-                });
+                deliver_events_nonblocking(
+                    &self.event_tx,
+                    [AcpEvent::TurnFinished {
+                        session_id,
+                        result: Err(err.to_string()),
+                    }],
+                );
             }
         }
     }
@@ -390,7 +399,8 @@ impl AcpClient {
             }
             let _ = this
                 .event_tx
-                .send(AcpEvent::QuotaStatusResult(res.map_err(|e| e.to_string())));
+                .send(AcpEvent::QuotaStatusResult(res.map_err(|e| e.to_string())))
+                .await;
         });
     }
 
@@ -403,11 +413,14 @@ impl AcpClient {
                 Err(e) => tracing::debug!("ACP authenticate failed (method={}): {}", method_id, e),
             }
             let mapped = res.map_err(|e| e.to_string());
-            let _ = this.event_tx.send(AcpEvent::AuthFinished {
-                attempt_id,
-                method_id,
-                result: mapped,
-            });
+            let _ = this
+                .event_tx
+                .send(AcpEvent::AuthFinished {
+                    attempt_id,
+                    method_id,
+                    result: mapped,
+                })
+                .await;
         });
     }
 
@@ -444,17 +457,17 @@ fn take_active_v2_turn(turns: &mut HashSet<String>, session_id: Option<&str>) ->
     }
 }
 
-fn emit_error_quota_events(event_tx: &mpsc::UnboundedSender<AcpEvent>, rpc_err: &JsonRpcError) {
+async fn emit_error_quota_events(event_tx: &mpsc::Sender<AcpEvent>, rpc_err: &JsonRpcError) {
     let (exceeded, limits) = extract_quota_from_rpc_error(rpc_err);
     if !limits.is_empty() {
-        let _ = event_tx.send(AcpEvent::RateLimitUpdate(limits));
+        let _ = event_tx.send(AcpEvent::RateLimitUpdate(limits)).await;
     }
     if let Some(info) = exceeded {
-        let _ = event_tx.send(AcpEvent::QuotaExceeded(info));
+        let _ = event_tx.send(AcpEvent::QuotaExceeded(info)).await;
     }
 }
 
-fn handle_prompt_response(
+async fn handle_prompt_response(
     ctx: &mut IncomingDispatchCtx,
     id: u64,
     result: std::result::Result<Value, JsonRpcError>,
@@ -473,11 +486,11 @@ fn handle_prompt_response(
         Ok(val) => {
             let limits = parse_rate_limits_from_value(val);
             if !limits.is_empty() {
-                let _ = ctx.event_tx.send(AcpEvent::RateLimitUpdate(limits));
+                let _ = ctx.event_tx.send(AcpEvent::RateLimitUpdate(limits)).await;
             }
         }
         Err(rpc_err) => {
-            emit_error_quota_events(&ctx.event_tx, rpc_err);
+            emit_error_quota_events(&ctx.event_tx, rpc_err).await;
         }
     }
 
@@ -500,10 +513,13 @@ fn handle_prompt_response(
                 );
             }
             Err(err) => {
-                let _ = ctx.event_tx.send(AcpEvent::TurnFinished {
-                    session_id: prompt.session_id,
-                    result: Err(err.to_string()),
-                });
+                let _ = ctx
+                    .event_tx
+                    .send(AcpEvent::TurnFinished {
+                        session_id: prompt.session_id,
+                        result: Err(err.to_string()),
+                    })
+                    .await;
             }
         }
         return;
@@ -518,13 +534,16 @@ fn handle_prompt_response(
             r.usage
         );
     }
-    let _ = ctx.event_tx.send(AcpEvent::TurnFinished {
-        session_id: prompt.session_id,
-        result: res.map_err(|e| e.to_string()),
-    });
+    let _ = ctx
+        .event_tx
+        .send(AcpEvent::TurnFinished {
+            session_id: prompt.session_id,
+            result: res.map_err(|e| e.to_string()),
+        })
+        .await;
 }
 
-fn dispatch_interactive_request<T: Send + 'static>(
+async fn dispatch_interactive_request<T: Send + 'static>(
     ctx: &IncomingDispatchCtx,
     rpc_id: Value,
     build_event: impl FnOnce(oneshot::Sender<T>) -> AcpEvent,
@@ -532,7 +551,7 @@ fn dispatch_interactive_request<T: Send + 'static>(
     encode_outcome: impl Fn(&T) -> Value + Send + 'static,
 ) {
     let (reply_tx, reply_rx) = oneshot::channel::<T>();
-    if ctx.event_tx.send(build_event(reply_tx)).is_err() {
+    if ctx.event_tx.send(build_event(reply_tx)).await.is_err() {
         ctx.transport
             .send_result(rpc_id, encode_outcome(&default_outcome));
         return;
@@ -572,7 +591,7 @@ fn dispatch_interactive_request<T: Send + 'static>(
     });
 }
 
-fn handle_incoming_rpc(ctx: &mut IncomingDispatchCtx, dialect: AcpDialect, rpc: IncomingRpc) {
+async fn handle_incoming_rpc(ctx: &mut IncomingDispatchCtx, dialect: AcpDialect, rpc: IncomingRpc) {
     match dialect.decode_incoming(rpc) {
         DecodedIncoming::PermissionRequest { rpc_id, req } => {
             dispatch_interactive_request(
@@ -581,7 +600,8 @@ fn handle_incoming_rpc(ctx: &mut IncomingDispatchCtx, dialect: AcpDialect, rpc: 
                 |reply| AcpEvent::PermissionRequest { req, reply },
                 PermissionOutcome::Cancelled,
                 move |outcome| dialect.encode_permission_outcome(outcome),
-            );
+            )
+            .await;
         }
         DecodedIncoming::ElicitationRequest { rpc_id, req } => {
             dispatch_interactive_request(
@@ -590,15 +610,20 @@ fn handle_incoming_rpc(ctx: &mut IncomingDispatchCtx, dialect: AcpDialect, rpc: 
                 |reply| AcpEvent::ElicitationRequest { req, reply },
                 ElicitationOutcome::Cancel,
                 move |outcome| dialect.encode_elicitation_outcome(outcome),
-            );
+            )
+            .await;
         }
         DecodedIncoming::ElicitationComplete { elicitation_id } => {
             let _ = ctx
                 .event_tx
-                .send(AcpEvent::ElicitationComplete { elicitation_id });
+                .send(AcpEvent::ElicitationComplete { elicitation_id })
+                .await;
         }
         DecodedIncoming::QuotaStatusUpdate(snapshot) => {
-            let _ = ctx.event_tx.send(AcpEvent::QuotaStatusUpdate(snapshot));
+            let _ = ctx
+                .event_tx
+                .send(AcpEvent::QuotaStatusUpdate(snapshot))
+                .await;
         }
         DecodedIncoming::CancelRequest { request_id } => {
             if let Some(key) = RpcIdKey::from_value(&request_id)
@@ -619,7 +644,8 @@ fn handle_incoming_rpc(ctx: &mut IncomingDispatchCtx, dialect: AcpDialect, rpc: 
         DecodedIncoming::SessionUpdate { session_id, update } => {
             let _ = ctx
                 .event_tx
-                .send(AcpEvent::SessionUpdate { session_id, update });
+                .send(AcpEvent::SessionUpdate { session_id, update })
+                .await;
         }
         DecodedIncoming::TurnState { session_id, state } => match state {
             V2SessionState::Idle {
@@ -631,7 +657,7 @@ fn handle_incoming_rpc(ctx: &mut IncomingDispatchCtx, dialect: AcpDialect, rpc: 
                     take_active_v2_turn(&mut ctx.active_v2_turns, session_id.as_deref())
                 {
                     if let Some(ref rpc_err) = error {
-                        emit_error_quota_events(&ctx.event_tx, rpc_err);
+                        emit_error_quota_events(&ctx.event_tx, rpc_err).await;
                     }
                     let result = if stop_reason == "error" || error.is_some() {
                         Err(error
@@ -645,10 +671,13 @@ fn handle_incoming_rpc(ctx: &mut IncomingDispatchCtx, dialect: AcpDialect, rpc: 
                         active_sid,
                         result
                     );
-                    let _ = ctx.event_tx.send(AcpEvent::TurnFinished {
-                        session_id: active_sid,
-                        result,
-                    });
+                    let _ = ctx
+                        .event_tx
+                        .send(AcpEvent::TurnFinished {
+                            session_id: active_sid,
+                            result,
+                        })
+                        .await;
                 } else {
                     tracing::debug!(
                         "Ignoring ACP v2 idle state_update with no active turn (session={:?})",

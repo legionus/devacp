@@ -596,7 +596,7 @@ async fn slow_sandbox_exec_approval_returns_pending_and_resolves_via_status_long
         image: Some("test:latest".into()),
         ..Default::default()
     });
-    let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
+    let (approval_tx, mut approval_rx) = mpsc::channel::<McpApprovalEnvelope>(64);
     let reg = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),
         McpToolContext {
@@ -785,7 +785,7 @@ async fn repo_git_commit_readonly_hides_and_deny_gate_leaves_index_clean() {
     std::fs::write(repo.root.join("src/new.rs"), "pub fn n() {}\n").unwrap();
     let head_before = repo.run_git(&["rev-parse", "HEAD"]).unwrap();
 
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let gate = Arc::new(crate::mcp::gate::ChannelPermissionGate::new(tx));
     let reg = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo),

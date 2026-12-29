@@ -260,10 +260,12 @@ fn submit_pipe_command(app: &mut AppState, runtime_mgr: &RuntimeManager, raw_cmd
     tokio::spawn(async move {
         let outcome = pipe::pipe_text_to_shell(&trimmed, &text, &cwd, pipe::PIPE_TIMEOUT).await;
         let summary = pipe::format_pipe_summary(&outcome);
-        let _ = tx.send(PipeDoneMsg {
-            session_id,
-            summary,
-        });
+        let _ = tx
+            .send(PipeDoneMsg {
+                session_id,
+                summary,
+            })
+            .await;
     });
 }
 

@@ -156,7 +156,7 @@ async fn worker_duplex_roundtrip_proxies_tools_and_enforces_boundaries() {
     worker.ping().await.unwrap();
 
     // Wire worker into host ToolRegistry and verify proxying, events, and loop guard.
-    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::channel(64);
     let host_reg = Arc::new(ToolRegistry::with_tool_context(
         Arc::new(repo),
         McpToolContext {
@@ -435,7 +435,7 @@ async fn edit_worker_duplex_roundtrip_prepares_approves_checkpoints_and_applies_
     let checkpoints = Arc::new(tokio::sync::Mutex::new(CheckpointManager::new(Arc::clone(
         &repo_arc,
     ))));
-    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::channel(64);
     let approve_reg = Arc::new(ToolRegistry::with_tool_context(
         Arc::clone(&repo_arc),
         McpToolContext {

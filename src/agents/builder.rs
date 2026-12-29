@@ -148,7 +148,7 @@ pub(crate) async fn build_agent_image(
     recipe: &'static AgentRecipe,
     cfg: &AgentBuildConfig,
     opts: BuildOptions,
-    line_tx: mpsc::UnboundedSender<String>,
+    line_tx: mpsc::Sender<String>,
     cancel_rx: Option<oneshot::Receiver<()>>,
 ) -> Result<BuildOutcome> {
     let rendered = resolve_containerfile(recipe, cfg, opts.config_dir.as_deref())?;

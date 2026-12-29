@@ -401,7 +401,7 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         None,
     )));
 
-    let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
+    let (approval_tx, mut approval_rx) = mpsc::channel::<McpApprovalEnvelope>(64);
     let recorded_approvals: Arc<std::sync::Mutex<Vec<String>>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
     let approvals_clone = Arc::clone(&recorded_approvals);
@@ -698,7 +698,7 @@ async fn http_mcp_emits_sse_progress_while_waiting_for_approval_and_cancels_on_d
     use tokio::sync::mpsc;
 
     let (tmp, repo) = crate::test_support::init_git_repo_arc(&[("README.md", "init\n")]);
-    let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
+    let (approval_tx, mut approval_rx) = mpsc::channel::<McpApprovalEnvelope>(64);
     let srv = EmbeddedHttpMcp::start_with_context_and_sse_interval(
         Arc::clone(&repo),
         "127.0.0.1:0",
@@ -865,7 +865,7 @@ async fn http_mcp_enforces_concurrency_limit_body_timeout_and_sse_shutdown() {
     use tokio::sync::mpsc;
 
     let (_tmp, repo) = crate::test_support::init_git_repo_arc(&[("README.md", "init\n")]);
-    let (approval_tx, mut approval_rx) = mpsc::unbounded_channel::<McpApprovalEnvelope>();
+    let (approval_tx, mut approval_rx) = mpsc::channel::<McpApprovalEnvelope>(64);
     let srv = EmbeddedHttpMcp::start_inner(
         Arc::clone(&repo),
         "127.0.0.1:0",

@@ -193,7 +193,7 @@ pub(crate) struct McpToolContext {
     pub sandbox_exec_run_wait: Duration,
     pub sandbox_job_status_wait: Duration,
     pub loop_guard: LoopGuardConfig,
-    pub tool_event_tx: Option<tokio::sync::mpsc::UnboundedSender<McpToolEvent>>,
+    pub tool_event_tx: Option<tokio::sync::mpsc::Sender<McpToolEvent>>,
     pub worker: Option<Arc<crate::mcp::worker::McpRepoWorker>>,
     pub edit_worker: Option<Arc<crate::mcp::worker::McpEditWorker>>,
 }
@@ -469,7 +469,7 @@ pub(crate) struct ToolRegistry {
     sandbox_job_status_wait: Duration,
     call_count: Arc<AtomicU64>,
     loop_tracker: Mutex<ReadOnlyLoopTracker>,
-    tool_event_tx: Option<tokio::sync::mpsc::UnboundedSender<McpToolEvent>>,
+    tool_event_tx: Option<tokio::sync::mpsc::Sender<McpToolEvent>>,
     worker: Option<Arc<crate::mcp::worker::McpRepoWorker>>,
     edit_worker: Option<Arc<crate::mcp::worker::McpEditWorker>>,
 }
@@ -534,7 +534,7 @@ impl ToolRegistry {
 
     fn emit_tool_event(&self, ev: McpToolEvent) {
         if let Some(tx) = &self.tool_event_tx {
-            let _ = tx.send(ev);
+            let _ = tx.try_send(ev);
         }
     }
 

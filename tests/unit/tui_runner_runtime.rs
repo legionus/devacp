@@ -94,7 +94,7 @@ async fn runtime_manager_status_project_apply_hot_swap_and_boot_error() {
     let mut preset =
         AgentPreset::ollama_cmd("/bin/sh", vec![fail_script.to_string_lossy().into_owned()]);
     preset.env.clear();
-    let (err_tx, _err_rx) = mpsc::unbounded_channel();
+    let (err_tx, _err_rx) = mpsc::channel(16);
     let res = boot_repo_runtime(RepoBootParams {
         repo: repo.clone(),
         agent_label: "fail".into(),
@@ -142,7 +142,7 @@ async fn boot_repo_runtime_succeeds_with_mock_agent_and_preserves_infra_on_switc
     )
     .unwrap();
     let preset = AgentPreset::ollama_cmd("/bin/sh", vec![ok_script.to_string_lossy().into_owned()]);
-    let (err_tx, _err_rx) = mpsc::unbounded_channel();
+    let (err_tx, _err_rx) = mpsc::channel(16);
     let sb_cfg = (
         "local".into(),
         Arc::new(SandboxConfig {
@@ -261,7 +261,7 @@ async fn boot_repo_runtime_cancels_hung_initialize_and_drains_cleanup() {
     std::fs::write(&hang_script, "IFS= read -r _req\nsleep 30\n").unwrap();
     let preset =
         AgentPreset::ollama_cmd("/bin/sh", vec![hang_script.to_string_lossy().into_owned()]);
-    let (err_tx, _err_rx) = mpsc::unbounded_channel();
+    let (err_tx, _err_rx) = mpsc::channel(16);
     let (cancel_tx, cancel_rx) = watch::channel(false);
 
     tokio::spawn(async move {
@@ -314,7 +314,7 @@ async fn boot_repo_runtime_cancels_hung_initialize_and_drains_cleanup() {
     .unwrap();
     let ok_preset =
         AgentPreset::ollama_cmd("/bin/sh", vec![ok_script.to_string_lossy().into_owned()]);
-    let (err_tx2, _err_rx2) = mpsc::unbounded_channel();
+    let (err_tx2, _err_rx2) = mpsc::channel(16);
     let (_cancel_tx2, cancel_rx2) = watch::channel(false);
     let stale_rt = boot_repo_runtime(RepoBootParams {
         repo,

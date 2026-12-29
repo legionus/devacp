@@ -298,9 +298,9 @@ pub(crate) async fn run_tui(
     sess_opts: TuiSessionOptions,
 ) -> Result<()> {
     let store = SessionStore::from_config(&sess_opts.config)?;
-    let (boot_tx, mut boot_rx) = mpsc::unbounded_channel::<RuntimeBootMsg>();
-    let (pipe_tx, mut pipe_rx) = mpsc::unbounded_channel::<PipeDoneMsg>();
-    let (sandbox_err_tx, mut sandbox_err_rx) = mpsc::unbounded_channel::<SandboxStartError>();
+    let (boot_tx, mut boot_rx) = mpsc::channel::<RuntimeBootMsg>(16);
+    let (pipe_tx, mut pipe_rx) = mpsc::channel::<PipeDoneMsg>(16);
+    let (sandbox_err_tx, mut sandbox_err_rx) = mpsc::channel::<SandboxStartError>(16);
     let (mut agent_label, mut preset) = match initial_agent {
         Some((label, p)) => (label, Some(p)),
         None => (String::new(), None),
@@ -614,9 +614,9 @@ async fn event_loop(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
     channels: (
-        &mut mpsc::UnboundedReceiver<RuntimeBootMsg>,
-        &mut mpsc::UnboundedReceiver<PipeDoneMsg>,
-        &mut mpsc::UnboundedReceiver<SandboxStartError>,
+        &mut mpsc::Receiver<RuntimeBootMsg>,
+        &mut mpsc::Receiver<PipeDoneMsg>,
+        &mut mpsc::Receiver<SandboxStartError>,
     ),
     logger: &mut Option<SessionLogger>,
     env: RunnerEnv<'_>,
@@ -625,11 +625,11 @@ async fn event_loop(
     let mut term_events = EventStream::new();
     let mut tick_interval = tokio::time::interval(Duration::from_millis(100));
     let mut sigterm = crate::util::SigtermWatcher::new();
-    let (perm_expired_tx, mut perm_expired_rx) = mpsc::unbounded_channel::<()>();
-    let (agent_probe_tx, mut agent_probe_rx) = mpsc::unbounded_channel::<(u64, ProbeSnapshot)>();
+    let (perm_expired_tx, mut perm_expired_rx) = mpsc::channel::<()>(64);
+    let (agent_probe_tx, mut agent_probe_rx) = mpsc::channel::<(u64, ProbeSnapshot)>(8);
     let mut agent_probe_seq: u64 = 0;
     let mut active_agent_probe_id: Option<u64> = None;
-    let (agent_build_tx, mut agent_build_rx) = mpsc::unbounded_channel::<AgentBuildMsg>();
+    let (agent_build_tx, mut agent_build_rx) = mpsc::channel::<AgentBuildMsg>(256);
     let mut agent_build_cancel_tx: Option<oneshot::Sender<()>> = None;
     let mut agent_build_recipe: Option<&'static AgentRecipe> = None;
     let mut agent_build_seq: u64 = 0;
@@ -644,7 +644,7 @@ async fn event_loop(
             let tx = agent_probe_tx.clone();
             tokio::spawn(async move {
                 let snap = probe_podman_images().await;
-                let _ = tx.send((probe_id, snap));
+                let _ = tx.send((probe_id, snap)).await;
             });
         }
         if app.cancel_agent_build {
@@ -672,12 +672,13 @@ async fn event_loop(
                 .and_then(|p| p.parent())
                 .map(PathBuf::from);
             let btx = agent_build_tx.clone();
-            let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
+            let (line_tx, mut line_rx) = mpsc::channel::<String>(256);
             let fwd_tx = agent_build_tx.clone();
             tokio::spawn(async move {
                 while let Some(line) = line_rx.recv().await {
                     if fwd_tx
                         .send(AgentBuildMsg::Line { id: build_id, line })
+                        .await
                         .is_err()
                     {
                         break;
@@ -700,10 +701,12 @@ async fn event_loop(
                     Ok(outcome) => Ok(outcome.image),
                     Err(err) => Err(sanitize_single_line(&format!("{err:#}"))),
                 };
-                let _ = btx.send(AgentBuildMsg::Done {
-                    id: build_id,
-                    result,
-                });
+                let _ = btx
+                    .send(AgentBuildMsg::Done {
+                        id: build_id,
+                        result,
+                    })
+                    .await;
             });
         }
 
@@ -1805,7 +1808,7 @@ fn build_mcp_permission_modal(
     mcp_req: McpApprovalRequest,
     mut mcp_reply: oneshot::Sender<McpApprovalDecision>,
     policy: Arc<std::sync::RwLock<McpPermissionPolicy>>,
-    expired_tx: mpsc::UnboundedSender<()>,
+    expired_tx: mpsc::Sender<()>,
 ) -> ActiveModal {
     let locations = match &mcp_req.target {
         McpApprovalTarget::RepoEdit { rel_paths } => rel_paths
@@ -1848,7 +1851,7 @@ fn build_mcp_permission_modal(
                 let _ = mcp_reply.send(decision);
             }
             _ = mcp_reply.closed() => {
-                let _ = expired_tx.send(());
+                let _ = expired_tx.try_send(());
             }
         }
     });

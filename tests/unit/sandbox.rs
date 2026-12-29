@@ -402,7 +402,7 @@ async fn active_sandbox_eager_start_transitions_state_and_reports_errors() {
         None,
     );
     assert_eq!(active.live_state.load(), SandboxLiveState::Idle);
-    let (err_tx, mut err_rx) = mpsc::unbounded_channel();
+    let (err_tx, mut err_rx) = mpsc::channel(16);
     active.spawn_eager_start(Some(err_tx));
 
     for _ in 0..100 {
@@ -432,7 +432,7 @@ async fn active_sandbox_eager_start_transitions_state_and_reports_errors() {
         Arc::new(RefRepoRegistry::default()),
         None,
     );
-    let (bad_tx, mut bad_rx) = mpsc::unbounded_channel();
+    let (bad_tx, mut bad_rx) = mpsc::channel(16);
     bad_active.spawn_eager_start(Some(bad_tx));
     let err = tokio::time::timeout(std::time::Duration::from_secs(15), bad_rx.recv())
         .await

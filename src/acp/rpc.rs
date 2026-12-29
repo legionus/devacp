@@ -22,6 +22,41 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
 const PROCESS_EXIT_STDOUT_GRACE: Duration = Duration::from_millis(250);
 const STDOUT_EOF_EXIT_WAIT: Duration = Duration::from_millis(50);
+const WRITER_CHANNEL_CAPACITY: usize = 256;
+const EVENT_CHANNEL_CAPACITY: usize = 256;
+pub(crate) const MAX_ACTIVE_INCOMING_REQUESTS: usize = 64;
+
+/// Deliver events synchronously when capacity permits, preserving FIFO order by
+/// spawning a background task for any remaining events once the channel is full.
+pub(crate) fn deliver_events_nonblocking<T: Send + 'static>(
+    tx: &mpsc::Sender<T>,
+    events: impl IntoIterator<Item = T>,
+) {
+    let mut deferred = Vec::new();
+    for ev in events {
+        if deferred.is_empty() {
+            match tx.try_send(ev) {
+                Ok(()) => continue,
+                Err(mpsc::error::TrySendError::Closed(_)) => break,
+                Err(mpsc::error::TrySendError::Full(ev)) => deferred.push(ev),
+            }
+        } else {
+            deferred.push(ev);
+        }
+    }
+    if !deferred.is_empty()
+        && let Ok(handle) = tokio::runtime::Handle::try_current()
+    {
+        let tx = tx.clone();
+        handle.spawn(async move {
+            for ev in deferred {
+                if tx.send(ev).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
 
 enum PendingReply {
     Oneshot(oneshot::Sender<std::result::Result<Value, JsonRpcError>>),
@@ -101,7 +136,7 @@ pub(crate) enum TransportEvent {
 fn close_transport(
     pending: &PendingMap,
     active_incoming: &Arc<std::sync::Mutex<HashSet<RpcIdKey>>>,
-    event_tx: &mpsc::UnboundedSender<TransportEvent>,
+    event_tx: &mpsc::Sender<TransportEvent>,
     reason: Option<String>,
 ) {
     let pending_entries: Vec<(u64, PendingReply)> = {
@@ -116,6 +151,7 @@ fn close_transport(
         Some(detail) => format!("ACP agent closed connection ({detail})"),
         None => "ACP agent closed connection".to_string(),
     };
+    let mut events = Vec::with_capacity(pending_entries.len() + 1);
     for (req_id, reply) in pending_entries {
         let err = JsonRpcError {
             code: -32000,
@@ -127,7 +163,7 @@ fn close_transport(
                 let _ = tx.send(Err(err));
             }
             PendingReply::Event => {
-                let _ = event_tx.send(TransportEvent::Response {
+                events.push(TransportEvent::Response {
                     id: req_id,
                     result: Err(err),
                 });
@@ -138,7 +174,8 @@ fn close_transport(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
-    let _ = event_tx.send(TransportEvent::Closed { reason });
+    events.push(TransportEvent::Closed { reason });
+    deliver_events_nonblocking(event_tx, events);
 }
 
 fn process_exit_reason(exit: &ProcessExit) -> Option<String> {
@@ -151,10 +188,10 @@ fn process_exit_reason(exit: &ProcessExit) -> Option<String> {
 
 pub(crate) struct JsonRpcTransport {
     next_id: AtomicU64,
-    writer_tx: mpsc::UnboundedSender<String>,
+    writer_tx: mpsc::Sender<String>,
     pending: PendingMap,
     active_incoming: Arc<std::sync::Mutex<HashSet<RpcIdKey>>>,
-    event_tx: mpsc::UnboundedSender<TransportEvent>,
+    event_tx: mpsc::Sender<TransportEvent>,
     process: Mutex<Option<ProcessWatcher>>,
     podman_watcher: Mutex<Option<PodmanContainerWatcher>>,
     podman_container_name: Option<String>,
@@ -163,7 +200,7 @@ pub(crate) struct JsonRpcTransport {
 impl JsonRpcTransport {
     pub(crate) fn spawn_spec(
         spec: &AgentLaunchSpec,
-    ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<TransportEvent>)> {
+    ) -> Result<(Arc<Self>, mpsc::Receiver<TransportEvent>)> {
         Self::spawn_spec_with_limits(spec, MAX_LINE_BYTES, MAX_STDERR_LINE_BYTES)
     }
 
@@ -171,7 +208,7 @@ impl JsonRpcTransport {
         spec: &AgentLaunchSpec,
         max_stdout_line_bytes: usize,
         max_stderr_line_bytes: usize,
-    ) -> Result<(Arc<Self>, mpsc::UnboundedReceiver<TransportEvent>)> {
+    ) -> Result<(Arc<Self>, mpsc::Receiver<TransportEvent>)> {
         let mut cmd = Command::new(&spec.program);
         cmd.args(&spec.args)
             .current_dir(&spec.cwd)
@@ -205,8 +242,8 @@ impl JsonRpcTransport {
             .take()
             .ok_or_else(|| anyhow!("ACP agent stderr unavailable"))?;
 
-        let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<String>();
-        let (event_tx, event_rx) = mpsc::unbounded_channel::<TransportEvent>();
+        let (writer_tx, mut writer_rx) = mpsc::channel::<String>(WRITER_CHANNEL_CAPACITY);
+        let (event_tx, event_rx) = mpsc::channel::<TransportEvent>(EVENT_CHANNEL_CAPACITY);
         let pending: PendingMap = Arc::new(std::sync::Mutex::new(PendingState {
             closed: false,
             map: HashMap::new(),
@@ -254,7 +291,9 @@ impl JsonRpcTransport {
                         let trimmed = line.trim_end().to_string();
                         if !trimmed.is_empty() {
                             tracing::debug!("ACP stderr: {}", trimmed);
-                            let _ = stderr_event_tx.send(TransportEvent::StderrLine(trimmed));
+                            let _ = stderr_event_tx
+                                .send(TransportEvent::StderrLine(trimmed))
+                                .await;
                         }
                     }
                 }
@@ -350,10 +389,12 @@ impl JsonRpcTransport {
                                     let _ = tx.send(resp);
                                 }
                                 PendingReply::Event => {
-                                    let _ = stdout_event_tx.send(TransportEvent::Response {
-                                        id: req_id,
-                                        result: resp,
-                                    });
+                                    let _ = stdout_event_tx
+                                        .send(TransportEvent::Response {
+                                            id: req_id,
+                                            result: resp,
+                                        })
+                                        .await;
                                 }
                             }
                         }
@@ -378,34 +419,76 @@ impl JsonRpcTransport {
                             );
                             continue;
                         };
-                        let inserted = stdout_active_incoming
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(key);
-                        if !inserted {
-                            let dup_err = json!({
-                                "jsonrpc": "2.0",
-                                "id": rpc_id,
-                                "error": {
-                                    "code": -32600,
-                                    "message": "Duplicate in-flight request id",
-                                }
-                            });
-                            if let Ok(serialized) = serde_json::to_string(&dup_err) {
-                                let _ = stdout_writer_tx.send(serialized);
-                            }
-                            continue;
+                        enum IncomingInsert {
+                            Inserted,
+                            Duplicate,
+                            LimitExceeded,
                         }
-                        let _ =
-                            stdout_event_tx.send(TransportEvent::Incoming(IncomingRpc::Request {
+                        let insert_status = {
+                            let mut guard = stdout_active_incoming
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            if guard.contains(&key) {
+                                IncomingInsert::Duplicate
+                            } else if guard.len() >= MAX_ACTIVE_INCOMING_REQUESTS {
+                                IncomingInsert::LimitExceeded
+                            } else {
+                                guard.insert(key.clone());
+                                IncomingInsert::Inserted
+                            }
+                        };
+                        match insert_status {
+                            IncomingInsert::Duplicate => {
+                                let dup_err = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": rpc_id,
+                                    "error": {
+                                        "code": -32600,
+                                        "message": "Duplicate in-flight request id",
+                                    }
+                                });
+                                if let Ok(serialized) = serde_json::to_string(&dup_err) {
+                                    let _ = stdout_writer_tx.try_send(serialized);
+                                }
+                                continue;
+                            }
+                            IncomingInsert::LimitExceeded => {
+                                let limit_err = json!({
+                                    "jsonrpc": "2.0",
+                                    "id": rpc_id,
+                                    "error": {
+                                        "code": -32000,
+                                        "message": "Too many concurrent incoming requests",
+                                    }
+                                });
+                                if let Ok(serialized) = serde_json::to_string(&limit_err) {
+                                    let _ = stdout_writer_tx.try_send(serialized);
+                                }
+                                continue;
+                            }
+                            IncomingInsert::Inserted => {}
+                        }
+                        if stdout_event_tx
+                            .send(TransportEvent::Incoming(IncomingRpc::Request {
                                 id: rpc_id,
                                 method,
                                 params,
-                            }));
+                            }))
+                            .await
+                            .is_err()
+                        {
+                            stdout_active_incoming
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&key);
+                        }
                     } else {
-                        let _ = stdout_event_tx.send(TransportEvent::Incoming(
-                            IncomingRpc::Notification { method, params },
-                        ));
+                        let _ = stdout_event_tx
+                            .send(TransportEvent::Incoming(IncomingRpc::Notification {
+                                method,
+                                params,
+                            }))
+                            .await;
                     }
                 }
             }
@@ -524,21 +607,28 @@ impl JsonRpcTransport {
             }
             state.map.insert(id, reply);
         }
-        if self.writer_tx.send(serialized).is_err() {
+        if let Err(err) = self.writer_tx.try_send(serialized) {
             self.pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .map
                 .remove(&id);
-            close_transport(
-                &self.pending,
-                &self.active_incoming,
-                &self.event_tx,
-                Some("ACP agent stdin closed".to_string()),
-            );
-            return Err(anyhow!(
-                "Failed to send '{method}' to ACP agent (stdin closed)"
-            ));
+            return match err {
+                mpsc::error::TrySendError::Closed(_) => {
+                    close_transport(
+                        &self.pending,
+                        &self.active_incoming,
+                        &self.event_tx,
+                        Some("ACP agent stdin closed".to_string()),
+                    );
+                    Err(anyhow!(
+                        "Failed to send '{method}' to ACP agent (stdin closed)"
+                    ))
+                }
+                mpsc::error::TrySendError::Full(_) => Err(anyhow!(
+                    "Failed to send '{method}' to ACP agent (outbound queue full)"
+                )),
+            };
         }
         Ok(())
     }
@@ -625,8 +715,15 @@ impl JsonRpcTransport {
         });
         let serialized = serde_json::to_string(&payload)?;
         self.writer_tx
-            .send(serialized)
-            .map_err(|_| anyhow!("Failed to send notification '{method}' (stdin closed)"))?;
+            .try_send(serialized)
+            .map_err(|err| match err {
+                mpsc::error::TrySendError::Closed(_) => {
+                    anyhow!("Failed to send notification '{method}' (stdin closed)")
+                }
+                mpsc::error::TrySendError::Full(_) => {
+                    anyhow!("Failed to send notification '{method}' (outbound queue full)")
+                }
+            })?;
         Ok(())
     }
 
@@ -642,7 +739,7 @@ impl JsonRpcTransport {
         if !removed {
             return false;
         }
-        serde_json::to_string(&body).is_ok_and(|s| self.writer_tx.send(s).is_ok())
+        serde_json::to_string(&body).is_ok_and(|s| self.writer_tx.try_send(s).is_ok())
     }
 
     pub(crate) fn send_result(&self, id: Value, result: Value) -> bool {

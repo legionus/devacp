@@ -745,7 +745,7 @@ async fn registry_emits_structured_tool_display_events() {
     let (dir, repo) = setup_sample_git_repo();
     std::fs::write(dir.path().join("dirty.txt"), "untracked change\n").unwrap();
     let repo_arc = Arc::new(repo);
-    let (event_tx, mut event_rx) = mpsc::unbounded_channel::<McpToolEvent>();
+    let (event_tx, mut event_rx) = mpsc::channel::<McpToolEvent>(64);
 
     let cp_mgr = Arc::new(Mutex::new(CheckpointManager::new(Arc::clone(&repo_arc))));
     let sandbox = new_shared_sandbox(Some(ActiveSandbox::new_test_local(

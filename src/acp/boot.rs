@@ -20,7 +20,7 @@ use tokio::sync::mpsc;
 
 pub(crate) struct BootedAgent {
     pub client: Arc<AcpClient>,
-    pub event_rx: mpsc::UnboundedReceiver<AcpEvent>,
+    pub event_rx: mpsc::Receiver<AcpEvent>,
     pub init: InitializeResult,
     pub attached: AttachedMcp,
 }
@@ -105,11 +105,7 @@ async fn shutdown_opt_server(srv: Option<EmbeddedHttpMcp>) {
 async fn spawn_and_initialize_spec_cancellable(
     spec: &AgentLaunchSpec,
     cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
-) -> Result<(
-    Arc<AcpClient>,
-    mpsc::UnboundedReceiver<AcpEvent>,
-    InitializeResult,
-)> {
+) -> Result<(Arc<AcpClient>, mpsc::Receiver<AcpEvent>, InitializeResult)> {
     if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
         return Err(anyhow!("Agent startup cancelled"));
     }
@@ -449,7 +445,7 @@ pub(crate) async fn boot_agent_reusing_mcp_cancellable(
 
 const MAX_STDERR_CONTEXT_LINES: usize = 40;
 
-fn drain_recent_stderr(rx: &mut mpsc::UnboundedReceiver<AcpEvent>) -> Vec<String> {
+fn drain_recent_stderr(rx: &mut mpsc::Receiver<AcpEvent>) -> Vec<String> {
     let mut lines = VecDeque::with_capacity(MAX_STDERR_CONTEXT_LINES);
     while let Ok(ev) = rx.try_recv() {
         if let AcpEvent::StderrLine(line) = ev {

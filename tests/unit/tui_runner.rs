@@ -59,7 +59,7 @@ fn test_runtime_and_app(
     AppState,
     RuntimeManager,
     Option<SessionLogger>,
-    mpsc::UnboundedReceiver<RuntimeBootMsg>,
+    mpsc::Receiver<RuntimeBootMsg>,
 ) {
     let tmp = tempfile::tempdir().unwrap();
     let db_path = tmp.path().join("sessions.db");
@@ -81,9 +81,9 @@ fn test_runtime_and_app(
     app.message_format = default_format;
     app.available_agents = agent_options_from_presets(&catalog);
 
-    let (boot_tx, boot_rx) = mpsc::unbounded_channel();
-    let (pipe_tx, _pipe_rx) = mpsc::unbounded_channel();
-    let (sandbox_err_tx, _sandbox_err_rx) = mpsc::unbounded_channel();
+    let (boot_tx, boot_rx) = mpsc::channel(64);
+    let (pipe_tx, _pipe_rx) = mpsc::channel(64);
+    let (sandbox_err_tx, _sandbox_err_rx) = mpsc::channel(64);
     let store_ctx = Some(McpStoreContext::with_agent_label(
         store.clone(),
         true,
@@ -250,9 +250,9 @@ fn apply_agent_selection_updates_app_runtime_and_message_format() {
 async fn runtime_manager_stays_idle_without_initial_agent_until_selected() {
     let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
         test_runtime_and_app(MessageFormat::Markdown);
-    let (boot_tx, _rx) = mpsc::unbounded_channel();
-    let (pipe_tx, _prx) = mpsc::unbounded_channel();
-    let (sandbox_err_tx, _srx) = mpsc::unbounded_channel();
+    let (boot_tx, _rx) = mpsc::channel(64);
+    let (pipe_tx, _prx) = mpsc::channel(64);
+    let (sandbox_err_tx, _srx) = mpsc::channel(64);
     runtime_mgr = RuntimeManager::new(RuntimeManagerConfig {
         agent_label: String::new(),
         preset: None,
@@ -453,8 +453,8 @@ fn preserved_repo_infra_keeps_arc_identity_and_updates_store_agent_label() {
         Arc::new(RefRepoRegistry::default()),
         None,
     )));
-    let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
-    let (mcp_tool_tx, mcp_tool_rx) = mpsc::unbounded_channel();
+    let (approval_tx, mcp_approval_rx) = mpsc::channel(64);
+    let (mcp_tool_tx, mcp_tool_rx) = mpsc::channel(64);
     let mcp_policy = Arc::new(std::sync::RwLock::new(
         crate::mcp::gate::McpPermissionPolicy::default(),
     ));
@@ -570,9 +570,9 @@ async fn hot_swap_sandbox_updates_cfg_and_status_without_restarting_agent() {
         test_runtime_and_app(MessageFormat::Markdown);
 
     // Build an isolated Edit-mode manager so pending_sandbox_notice is queued.
-    let (boot_tx2, mut boot_rx2) = mpsc::unbounded_channel();
-    let (pipe_tx2, _pipe_rx2) = mpsc::unbounded_channel();
-    let (sandbox_err_tx2, _err_rx2) = mpsc::unbounded_channel();
+    let (boot_tx2, mut boot_rx2) = mpsc::channel(64);
+    let (pipe_tx2, _pipe_rx2) = mpsc::channel(64);
+    let (sandbox_err_tx2, _err_rx2) = mpsc::channel(64);
     let mut edit_mgr = RuntimeManager::new(RuntimeManagerConfig {
         agent_label: "opencode".into(),
         preset: Some(runtime_mgr.presets["opencode"].clone()),
@@ -763,7 +763,7 @@ async fn mcp_permission_modal_auto_dismisses_when_client_disconnects_and_forward
     app.view = AppView::Chat;
 
     let policy = Arc::new(RwLock::new(McpPermissionPolicy::default()));
-    let (expired_tx, mut expired_rx) = mpsc::unbounded_channel();
+    let (expired_tx, mut expired_rx) = mpsc::channel(64);
     let (mcp_tx, mcp_rx) = oneshot::channel();
     app.modal = Some(build_mcp_permission_modal(
         McpApprovalRequest {
@@ -842,7 +842,7 @@ async fn mcp_permission_modal_builds_context_options_records_session_rules_and_h
     let (_tmp, store, mut app, mut runtime_mgr, mut logger, _boot_rx) =
         test_runtime_and_app(MessageFormat::Markdown);
     let policy = Arc::new(RwLock::new(McpPermissionPolicy::default()));
-    let (expired_tx, _expired_rx) = mpsc::unbounded_channel();
+    let (expired_tx, _expired_rx) = mpsc::channel(64);
 
     // 1. Direct non-shell command in Podman offers once, exact, prefix, all-in-sandbox, deny, deny_reason.
     let (tx1, rx1) = oneshot::channel();
@@ -1454,7 +1454,7 @@ fn spawn_mock_acp_client(
     script_body: &str,
 ) -> (
     Arc<crate::acp::client::AcpClient>,
-    mpsc::UnboundedReceiver<crate::acp::client::AcpEvent>,
+    mpsc::Receiver<crate::acp::client::AcpEvent>,
 ) {
     let spec = crate::test_support::mock_acp_spec(dir, name, script_body);
     crate::acp::client::AcpClient::spawn_spec(&spec).unwrap()
@@ -1743,8 +1743,8 @@ async fn rebuild_acp_session_restores_mode_and_model_using_custom_config_ids() {
     );
     let (client, event_rx) = spawn_mock_acp_client(tmp.path(), "mock-rebuild.sh", &script);
 
-    let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
-    let (mcp_tool_tx, mcp_tool_rx) = mpsc::unbounded_channel();
+    let (approval_tx, mcp_approval_rx) = mpsc::channel(64);
+    let (mcp_tool_tx, mcp_tool_rx) = mpsc::channel(64);
     runtime_mgr.state = RuntimeState::Ready(Box::new(RepoRuntime {
         repo: repo.clone(),
         agent_label: "opencode".into(),
@@ -2853,8 +2853,8 @@ fn attach_mock_ready_runtime(
 
     let repo = RepoContext::discover(Some(dir)).unwrap();
     let (client, event_rx) = spawn_mock_acp_client(dir, script_name, script_body);
-    let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
-    let (mcp_tool_tx, mcp_tool_rx) = mpsc::unbounded_channel();
+    let (approval_tx, mcp_approval_rx) = mpsc::channel(64);
+    let (mcp_tool_tx, mcp_tool_rx) = mpsc::channel(64);
     runtime_mgr.agent_label = agent_label.into();
     runtime_mgr.state = RuntimeState::Ready(Box::new(RepoRuntime {
         repo: repo.clone(),
@@ -3711,7 +3711,7 @@ async fn root_sandbox_exec_permission_modal_only_offers_allow_once() {
 
     let policy = Arc::new(RwLock::new(McpPermissionPolicy::default()));
     let (tx, _rx) = oneshot::channel();
-    let (expired_tx, _expired_rx) = mpsc::unbounded_channel();
+    let (expired_tx, _expired_rx) = mpsc::channel(64);
     let modal = build_mcp_permission_modal(
         McpApprovalRequest {
             tool_name: "sandbox_exec".into(),
@@ -4087,7 +4087,7 @@ async fn runner_mouse_key_paste_permission_and_expiry_handlers() {
 
     // build_mcp_permission_modal resolves allow decision
     let (mcp_tx, mcp_rx) = oneshot::channel::<McpApprovalDecision>();
-    let (exp_tx, _exp_rx) = mpsc::unbounded_channel();
+    let (exp_tx, _exp_rx) = mpsc::channel(64);
     let policy = Arc::new(std::sync::RwLock::new(McpPermissionPolicy::default()));
     let modal = build_mcp_permission_modal(
         McpApprovalRequest {

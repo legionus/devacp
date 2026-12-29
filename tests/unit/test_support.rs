@@ -246,9 +246,9 @@ pub(crate) fn setup_runner_harness() -> (
             vec!["acp".into()],
         ),
     );
-    let (boot_tx, _brx) = mpsc::unbounded_channel();
-    let (pipe_tx, _prx) = mpsc::unbounded_channel();
-    let (sandbox_err_tx, _srx) = mpsc::unbounded_channel();
+    let (boot_tx, _brx) = mpsc::channel(16);
+    let (pipe_tx, _prx) = mpsc::channel(16);
+    let (sandbox_err_tx, _srx) = mpsc::channel(16);
     let mgr = RuntimeManager::new(RuntimeManagerConfig {
         agent_label: "opencode".into(),
         preset: presets.get("opencode").cloned(),
@@ -299,8 +299,8 @@ pub(crate) async fn attach_mock_acp_runtime(
     let spec = mock_acp_spec(dir, "mock-runtime.sh", script_body);
     let (client, event_rx) = AcpClient::spawn_spec(&spec).unwrap();
     let init = client.initialize().await.unwrap();
-    let (approval_tx, mcp_approval_rx) = mpsc::unbounded_channel();
-    let (mcp_tool_tx, mcp_tool_rx) = mpsc::unbounded_channel();
+    let (approval_tx, mcp_approval_rx) = mpsc::channel(64);
+    let (mcp_tool_tx, mcp_tool_rx) = mpsc::channel(256);
     let rt = RepoRuntime {
         repo: repo.clone(),
         agent_label: mgr.agent_label.clone(),

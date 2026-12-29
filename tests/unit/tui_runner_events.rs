@@ -389,8 +389,8 @@ async fn handle_agent_exited_restarts_within_budget_then_pauses() {
         let tmp_script = tempfile::tempdir().unwrap();
         let spec = crate::test_support::mock_acp_spec(tmp_script.path(), "idle.sh", "sleep 30\n");
         let (client, event_rx) = crate::acp::client::AcpClient::spawn_spec(&spec).unwrap();
-        let (approval_tx, mcp_approval_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (mcp_tool_tx, mcp_tool_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (approval_tx, mcp_approval_rx) = tokio::sync::mpsc::channel(64);
+        let (mcp_tool_tx, mcp_tool_rx) = tokio::sync::mpsc::channel(64);
         let rt = crate::tui::runner::runtime::RepoRuntime {
             repo: repo.clone(),
             agent_label: "mock".into(),
@@ -550,8 +550,8 @@ async fn parse_reconnect_target_and_sandbox_reconnect_command() {
     let tmp_script = tempfile::tempdir().unwrap();
     let spec = crate::test_support::mock_acp_spec(tmp_script.path(), "idle.sh", "sleep 30\n");
     let (client, event_rx) = crate::acp::client::AcpClient::spawn_spec(&spec).unwrap();
-    let (approval_tx, mcp_approval_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (mcp_tool_tx, mcp_tool_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (approval_tx, mcp_approval_rx) = tokio::sync::mpsc::channel(64);
+    let (mcp_tool_tx, mcp_tool_rx) = tokio::sync::mpsc::channel(64);
     let local_cfg = Arc::new(SandboxConfig {
         driver: SandboxDriverKind::Podman,
         image: Some("alpine:latest".into()),

@@ -218,10 +218,7 @@ impl ActiveSandbox {
     ///
     /// Also supervises unexpected container/VM exits in the background and
     /// proactively restarts owned sandboxes under a [`RestartBudget`].
-    pub(crate) fn spawn_eager_start(
-        &mut self,
-        err_tx: Option<mpsc::UnboundedSender<SandboxStartError>>,
-    ) {
+    pub(crate) fn spawn_eager_start(&mut self, err_tx: Option<mpsc::Sender<SandboxStartError>>) {
         if let Some(prev) = self.start_task.take() {
             prev.abort();
         }
@@ -229,7 +226,7 @@ impl ActiveSandbox {
         let session = Arc::clone(&self.session);
         let live_state = self.live_state.clone();
         let name = self.name.clone();
-        let (exit_tx, mut exit_rx) = mpsc::unbounded_channel::<()>();
+        let (exit_tx, mut exit_rx) = mpsc::channel::<()>(4);
         self.start_task = Some(tokio::spawn(async move {
             let start_res = {
                 let mut guard = session.lock().await;
@@ -239,10 +236,12 @@ impl ActiveSandbox {
             if let Err(err) = start_res {
                 live_state.store(SandboxLiveState::Error);
                 if let Some(tx) = err_tx {
-                    let _ = tx.send(SandboxStartError {
-                        name,
-                        message: format!("{err:#}"),
-                    });
+                    let _ = tx
+                        .send(SandboxStartError {
+                            name,
+                            message: format!("{err:#}"),
+                        })
+                        .await;
                 }
                 return;
             }
@@ -258,10 +257,12 @@ impl ActiveSandbox {
                 if !budget.allow_now() {
                     live_state.store(SandboxLiveState::Error);
                     if let Some(ref tx) = err_tx {
-                        let _ = tx.send(SandboxStartError {
-                            name: name.clone(),
-                            message: "Sandbox exited repeatedly; automatic restart paused. Retry manually or run a command to restart.".to_string(),
-                        });
+                        let _ = tx
+                            .send(SandboxStartError {
+                                name: name.clone(),
+                                message: "Sandbox exited repeatedly; automatic restart paused. Retry manually or run a command to restart.".to_string(),
+                            })
+                            .await;
                     }
                     break;
                 }
@@ -273,10 +274,12 @@ impl ActiveSandbox {
                 if let Err(err) = restart_res {
                     live_state.store(SandboxLiveState::Error);
                     if let Some(ref tx) = err_tx {
-                        let _ = tx.send(SandboxStartError {
-                            name: name.clone(),
-                            message: format!("{err:#}"),
-                        });
+                        let _ = tx
+                            .send(SandboxStartError {
+                                name: name.clone(),
+                                message: format!("{err:#}"),
+                            })
+                            .await;
                     }
                     break;
                 }
@@ -1192,7 +1195,7 @@ pub(crate) struct SandboxSession {
     watcher_task: Option<tokio::task::JoinHandle<()>>,
     /// Channel notified when an owned container/VM exits unexpectedly (only set
     /// when eager supervision is active in edit mode).
-    unexpected_exit_tx: Option<mpsc::UnboundedSender<()>>,
+    unexpected_exit_tx: Option<mpsc::Sender<()>>,
     /// Live `runtime.json` guard for Podman / SSH sandboxes.
     runtime_guard: Option<inspect::RuntimeInfoGuard>,
     /// Test-only flag routing `exec`/`start` to a bounded host helper without
@@ -1241,7 +1244,7 @@ impl SandboxSession {
         sess
     }
 
-    pub(crate) fn set_unexpected_exit_tx(&mut self, tx: Option<mpsc::UnboundedSender<()>>) {
+    pub(crate) fn set_unexpected_exit_tx(&mut self, tx: Option<mpsc::Sender<()>>) {
         self.unexpected_exit_tx = tx;
     }
 
@@ -1793,7 +1796,7 @@ impl SandboxSession {
             if matches!(*guard, Some(ContainerExit::Stopped { .. })) {
                 live_state.store(SandboxLiveState::Idle);
                 if let Some(tx) = notify_tx {
-                    let _ = tx.send(());
+                    let _ = tx.try_send(());
                 }
             }
         }));

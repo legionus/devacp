@@ -292,7 +292,7 @@ async fn inline_sandbox_command_guards_and_runs_in_local_sandbox() {
         *rt.sandbox.write().await = Some(sb);
     }
 
-    let (pipe_tx, mut pipe_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (pipe_tx, mut pipe_rx) = tokio::sync::mpsc::channel(16);
     mgr.pipe_tx = pipe_tx;
     app.input = "!echo hello-sandbox".into();
     submit_chat_input(&mut app, &mut mgr, &mut logger, env).await;
@@ -362,7 +362,7 @@ async fn inline_sandbox_command_is_async_rejects_overlap_and_cancels() {
         *rt.sandbox.write().await = Some(sb);
     }
 
-    let (pipe_tx, mut pipe_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (pipe_tx, mut pipe_rx) = tokio::sync::mpsc::channel(16);
     mgr.pipe_tx = pipe_tx;
 
     let started = std::time::Instant::now();

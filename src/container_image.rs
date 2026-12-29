@@ -149,7 +149,7 @@ pub(crate) fn open_build_log(path: &Path) -> Option<Arc<Mutex<std::fs::File>>> {
 pub(crate) async fn pump_build_stream<R: tokio::io::AsyncRead + Unpin>(
     reader: R,
     log: Option<Arc<Mutex<std::fs::File>>>,
-    line_tx: mpsc::UnboundedSender<String>,
+    line_tx: mpsc::Sender<String>,
 ) {
     let mut buf = BufReader::new(reader);
     loop {
@@ -162,19 +162,25 @@ pub(crate) async fn pump_build_stream<R: tokio::io::AsyncRead + Unpin>(
                     let _ = guard.flush();
                 }
                 let clean = sanitize_single_line(&raw);
-                if !clean.is_empty() {
-                    let _ = line_tx.send(clean);
+                if !clean.is_empty() && line_tx.send(clean).await.is_err() {
+                    break;
                 }
             }
             Ok(None) => break,
             Err(BoundedReadError::TooLong { max_bytes }) => {
-                let _ = line_tx.send(format!(
-                    "[output line exceeded {max_bytes} bytes; truncated]"
-                ));
+                if line_tx
+                    .send(format!(
+                        "[output line exceeded {max_bytes} bytes; truncated]"
+                    ))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
                 continue;
             }
             Err(BoundedReadError::Io(err)) => {
-                let _ = line_tx.send(format!("[output read error: {err}]"));
+                let _ = line_tx.send(format!("[output read error: {err}]")).await;
                 break;
             }
         }
@@ -242,7 +248,7 @@ pub(crate) fn build_podman_build_args(
 /// sanitized output lines to `line_tx` and writing raw output to `spec.log_path`.
 pub(crate) async fn run_podman_build_streaming(
     spec: &PodmanBuildSpec<'_>,
-    line_tx: mpsc::UnboundedSender<String>,
+    line_tx: mpsc::Sender<String>,
     cancel_rx: Option<oneshot::Receiver<()>>,
 ) -> Result<()> {
     let temp = TempBuildDir::create(spec.context_prefix)?;

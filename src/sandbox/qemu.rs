@@ -1588,7 +1588,7 @@ impl QemuInstance {
     pub(crate) fn attach_exit_observer(
         &mut self,
         live_state: AtomicSandboxState,
-        on_unexpected_exit: Option<mpsc::UnboundedSender<()>>,
+        on_unexpected_exit: Option<mpsc::Sender<()>>,
     ) {
         if let Some(prev) = self.state_task.take() {
             prev.abort();
@@ -1607,7 +1607,7 @@ impl QemuInstance {
             ) {
                 live_state.store(SandboxLiveState::Idle);
                 if let Some(tx) = on_unexpected_exit {
-                    let _ = tx.send(());
+                    let _ = tx.try_send(());
                 }
             }
         }));

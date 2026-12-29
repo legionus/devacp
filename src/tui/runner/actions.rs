@@ -161,7 +161,7 @@ fn is_replay_session_update(update: &SessionUpdate) -> bool {
 }
 
 fn drain_attach_meta_updates(
-    event_rx: &mut tokio::sync::mpsc::UnboundedReceiver<AcpEvent>,
+    event_rx: &mut tokio::sync::mpsc::Receiver<AcpEvent>,
     target_session_id: &str,
 ) -> DrainedAttachEvents {
     let mut drained = DrainedAttachEvents::default();

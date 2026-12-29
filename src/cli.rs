@@ -2091,7 +2091,7 @@ async fn run_agent_cli(action: AgentCommands) -> Result<()> {
                 return Ok(());
             }
 
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(256);
             let printer = tokio::spawn(async move {
                 while let Some(line) = rx.recv().await {
                     println!("{line}");
