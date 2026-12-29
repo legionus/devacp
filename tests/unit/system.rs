@@ -384,3 +384,246 @@ fn protects_active_resources_and_prunes_stale_items_safely() {
         PruneTarget::PodmanImage { id, .. } if id == "img-sb-dead-12345"
     )));
 }
+
+#[test]
+fn parses_rfc3339_and_go_podman_timestamps_and_created_at_fallback() {
+    // 2026-01-15T12:34:56Z = 1768480496
+    let expected = 1_768_480_496u64;
+    let ps = r#"[
+        {
+            "Id": "c1",
+            "Names": ["devacp-sandbox-rfc"],
+            "State": "exited",
+            "ImageID": "img1",
+            "Size": 10,
+            "Created": "2026-01-15T12:34:56Z"
+        },
+        {
+            "Id": "c2",
+            "Names": ["devacp-sandbox-offset"],
+            "State": "exited",
+            "ImageID": "img2",
+            "Size": 10,
+            "Created": "2026-01-15T15:34:56.987654321+03:00"
+        },
+        {
+            "Id": "c3",
+            "Names": ["devacp-sandbox-go"],
+            "State": "exited",
+            "ImageID": "img3",
+            "Size": 10,
+            "CreatedAt": "2026-01-15 12:34:56 +0000 UTC"
+        },
+        {
+            "Id": "c4",
+            "Names": ["devacp-sandbox-bad"],
+            "State": "exited",
+            "ImageID": "img4",
+            "Size": 10,
+            "Created": "2026-02-30T00:00:00Z"
+        }
+    ]"#;
+    let containers = parse_podman_containers_json(ps).unwrap();
+    assert_eq!(containers[0].created_ts, expected);
+    assert_eq!(containers[1].created_ts, expected);
+    assert_eq!(containers[2].created_ts, expected);
+    assert_eq!(containers[3].created_ts, 0);
+
+    let imgs = r#"[
+        {
+            "Id": "img-rfc",
+            "RepoTags": ["localhost/devacp-prepared:1"],
+            "Labels": {"devacp.prepared": "true"},
+            "Size": 100,
+            "Created": "2026-01-15T12:34:56Z"
+        },
+        {
+            "Id": "img-fallback",
+            "RepoTags": ["localhost/devacp-prepared:2"],
+            "Labels": {"devacp.prepared": "true"},
+            "Size": 100,
+            "Created": 0,
+            "CreatedAt": "2026-01-15T15:34:56+03:00"
+        },
+        {
+            "Id": "img-num",
+            "RepoTags": ["localhost/devacp-prepared:3"],
+            "Labels": {"devacp.prepared": "true"},
+            "Size": 100,
+            "Created": "1768480496"
+        }
+    ]"#;
+    let images = parse_podman_images_json(imgs).unwrap();
+    assert_eq!(images[0].created_ts, expected);
+    assert_eq!(images[1].created_ts, expected);
+    assert_eq!(images[2].created_ts, expected);
+}
+
+#[test]
+fn excludes_temp_vm_runs_root_and_canonicalizes_live_qemu_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let real_tmp = dir.path().join("real-tmp");
+    let vm_runs_in_tmp = real_tmp.join("devacp-qemu-runs");
+    std::fs::create_dir_all(&vm_runs_in_tmp).unwrap();
+    write_file(&vm_runs_in_tmp.join("sym-live.qcow2"), b"active-data");
+    write_file(&vm_runs_in_tmp.join("stale.qcow2"), b"stale-data");
+
+    let live_run_real = real_tmp.join("devacp-qemu-sym-live");
+    write_file(&live_run_real.join("id_ed25519"), b"key");
+
+    #[cfg(unix)]
+    let tmp_for_paths = {
+        let link = dir.path().join("tmp-link");
+        std::os::unix::fs::symlink(&real_tmp, &link).unwrap();
+        link
+    };
+    #[cfg(not(unix))]
+    let tmp_for_paths = real_tmp.clone();
+
+    let paths = SystemPaths {
+        job_outputs_dir: dir.path().join("job-outputs"),
+        sandboxes_state_dir: dir.path().join("sandboxes"),
+        agent_builds_dir: dir.path().join("agent-builds"),
+        vm_images_dir: dir.path().join("images"),
+        vm_snapshots_dir: dir.path().join("qemu"),
+        vm_runs_dir: vm_runs_in_tmp.clone(),
+        temp_dir: tmp_for_paths,
+        sessions_db_path: dir.path().join("sessions.db"),
+    };
+
+    // Register live QEMU runtime using the canonical real path while temp_dir uses the symlink.
+    let live_sb_dir = paths.sandboxes_state_dir.join("sym-vm");
+    let live_info = SandboxRuntimeInfo {
+        name: "sym-vm".into(),
+        pid: std::process::id(),
+        phase: "ready".into(),
+        repo_root: PathBuf::from("/repo"),
+        state_dir: live_sb_dir.clone(),
+        endpoint: SandboxEndpoint::Qemu {
+            ssh_port: 2222,
+            ssh_user: "user".into(),
+            identity_path: live_run_real.join("id_ed25519"),
+            root_identity_path: None,
+            known_hosts_path: live_run_real.join("known_hosts"),
+            workdir: None,
+        },
+    };
+    write_file(
+        &live_sb_dir.join("runtime.json"),
+        &serde_json::to_vec(&live_info).unwrap(),
+    );
+
+    let podman = PodmanInventory::default();
+    let plan = build_prune_plan(
+        &paths,
+        &podman,
+        &PruneOptions {
+            categories: BTreeSet::from([SystemCategory::VmRuns]),
+            older_than: None,
+        },
+        UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+    )
+    .unwrap();
+    // temp_dir must NOT emit devacp-qemu-runs or the symlinked live run dir.
+    // vm_runs_dir still manages its own individual .qcow2 files (keeping sym-live, flagging stale).
+    let labels: Vec<&str> = plan.items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, vec!["runs/stale.qcow2"]);
+    assert!(vm_runs_in_tmp.join("sym-live.qcow2").exists());
+    assert!(live_run_real.exists());
+}
+
+#[test]
+fn retains_images_used_by_stopped_containers_not_removed_in_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = make_paths(dir.path());
+    let now = UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+    let old_ts = 1_900_000_000u64;
+    let young_ts = 1_999_999_900u64;
+
+    let podman = PodmanInventory {
+        available: true,
+        containers: vec![
+            PodmanContainerEntry {
+                id: "c-old-devacp".into(),
+                name: "devacp-sandbox-old".into(),
+                running: false,
+                image_id: "img-old-devacp-1234".into(),
+                size_bytes: 100,
+                created_ts: old_ts,
+            },
+            PodmanContainerEntry {
+                id: "c-young-devacp".into(),
+                name: "devacp-sandbox-young".into(),
+                running: false,
+                image_id: "img-young-devacp-1234".into(),
+                size_bytes: 100,
+                created_ts: young_ts,
+            },
+            PodmanContainerEntry {
+                id: "c-foreign".into(),
+                name: "postgres-stopped".into(),
+                running: false,
+                image_id: "img-foreign-1234".into(),
+                size_bytes: 100,
+                created_ts: old_ts,
+            },
+        ],
+        images: vec![
+            PodmanImageEntry {
+                id: "img-old-devacp-1234".into(),
+                repo_tags: vec!["localhost/devacp-prepared:old".into()],
+                labels: HashMap::from([("devacp.prepared".into(), "true".into())]),
+                size_bytes: 500,
+                created_ts: old_ts,
+            },
+            PodmanImageEntry {
+                id: "img-young-devacp-1234".into(),
+                repo_tags: vec!["localhost/devacp-prepared:young".into()],
+                labels: HashMap::from([("devacp.prepared".into(), "true".into())]),
+                size_bytes: 500,
+                created_ts: old_ts,
+            },
+            PodmanImageEntry {
+                id: "img-foreign-1234".into(),
+                repo_tags: vec!["localhost/devacp-prepared:foreign".into()],
+                labels: HashMap::from([("devacp.prepared".into(), "true".into())]),
+                size_bytes: 500,
+                created_ts: old_ts,
+            },
+        ],
+    };
+
+    // 1. Pruning only SandboxImages (Containers excluded) must retain all 3 images.
+    let img_only = build_prune_plan(
+        &paths,
+        &podman,
+        &PruneOptions {
+            categories: BTreeSet::from([SystemCategory::SandboxImages]),
+            older_than: None,
+        },
+        now,
+    )
+    .unwrap();
+    assert!(img_only.items.is_empty(), "items: {:?}", img_only.items);
+
+    // 2. Pruning Containers + SandboxImages with older_than reclaims ONLY img-old-devacp-1234.
+    let both = build_prune_plan(
+        &paths,
+        &podman,
+        &PruneOptions {
+            categories: BTreeSet::from([SystemCategory::Containers, SystemCategory::SandboxImages]),
+            older_than: Some(Duration::from_secs(86_400)),
+        },
+        now,
+    )
+    .unwrap();
+    let img_ids: Vec<&str> = both
+        .items
+        .iter()
+        .filter_map(|i| match &i.target {
+            PruneTarget::PodmanImage { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(img_ids, vec!["img-old-devacp-1234"]);
+}
