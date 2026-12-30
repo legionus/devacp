@@ -143,6 +143,7 @@ jobs:
       - name: Pull container images
         run: |
           podman pull docker.io/library/alpine:3.20
+          podman pull docker.io/library/ubuntu:latest
           podman pull ghcr.io/anomalyco/opencode:latest
 
       - name: Coverage gate (fail under ${COVERAGE_FAIL_UNDER_LINES}% lines)
@@ -304,6 +305,7 @@ jobs:
       - name: Pull container images
         run: |
           podman pull docker.io/library/alpine:3.20
+          podman pull docker.io/library/ubuntu:latest
           podman pull ghcr.io/anomalyco/opencode:latest
           podman run --rm ghcr.io/anomalyco/opencode:latest --version
 
@@ -347,7 +349,7 @@ jobs:
               args "acp"
           }
           EOF
-          timeout 60 env XDG_CONFIG_HOME=/tmp/devacp-ci-xdg ./target/debug/devacp check \
+          timeout 240 env XDG_CONFIG_HOME=/tmp/devacp-ci-xdg ./target/debug/devacp check \
             --config /tmp/devacp-ci.rc \
             --repo "$PWD" \
             --agent opencode-ci \
