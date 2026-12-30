@@ -147,19 +147,23 @@ fn truncate_chars_owned(text: &str, max_chars: usize) -> (String, bool) {
     }
 }
 
+fn estimate_message_chars(m: &OllamaMessage) -> usize {
+    m.content.len()
+        + m.thinking.as_ref().map_or(0, String::len)
+        + m.tool_calls
+            .iter()
+            .map(|tc| tc.function.name.len() + tc.function.arguments.to_string().len())
+            .sum::<usize>()
+        + 16
+}
+
+fn estimate_tools_tokens(tools: &[Value]) -> u64 {
+    let chars: usize = tools.iter().map(|t| t.to_string().len()).sum();
+    (chars as u64) / 3
+}
+
 fn estimate_tokens(messages: &[OllamaMessage]) -> u64 {
-    let chars: usize = messages
-        .iter()
-        .map(|m| {
-            m.content.len()
-                + m.thinking.as_ref().map_or(0, String::len)
-                + m.tool_calls
-                    .iter()
-                    .map(|tc| tc.function.name.len() + tc.function.arguments.to_string().len())
-                    .sum::<usize>()
-                + 16
-        })
-        .sum();
+    let chars: usize = messages.iter().map(estimate_message_chars).sum();
     // Conservative ~3 chars/token heuristic for code + JSON payloads.
     (chars as u64) / 3
 }
@@ -210,16 +214,28 @@ fn push_cancelled_tool_results(
 /// while always preserving the system prompt at index 0, keeping
 /// `assistant(tool_calls)` / `role: "tool"` pairs intact, and retaining the
 /// most recent `PRUNE_KEEP_RECENT_MESSAGES` messages.
+#[cfg(test)]
 pub(crate) fn prune_context_if_needed(
     messages: &mut Vec<OllamaMessage>,
     last_prompt_eval_count: u64,
     num_ctx: u32,
 ) -> bool {
+    prune_context_if_needed_with_tools(messages, last_prompt_eval_count, num_ctx, 0)
+}
+
+pub(crate) fn prune_context_if_needed_with_tools(
+    messages: &mut Vec<OllamaMessage>,
+    last_prompt_eval_count: u64,
+    num_ctx: u32,
+    tools_tokens: u64,
+) -> bool {
     let threshold = (u64::from(num_ctx) * 85) / 100;
     if threshold == 0 {
         return false;
     }
-    let estimated = estimate_tokens(messages);
+    let mut msg_chars: Vec<usize> = messages.iter().map(estimate_message_chars).collect();
+    let mut total_chars: usize = msg_chars.iter().sum();
+    let estimated = (total_chars as u64) / 3 + tools_tokens;
     if last_prompt_eval_count < threshold && estimated < threshold {
         return false;
     }
@@ -229,48 +245,84 @@ pub(crate) fn prune_context_if_needed(
     if protected_tail_start > 1 {
         // Pass 1: shrink oversized older tool outputs.
         if let Some(middle) = messages.get_mut(1..protected_tail_start) {
-            for msg in middle {
+            for (offset, msg) in middle.iter_mut().enumerate() {
                 if msg.role == "tool" && msg.content.chars().count() > PRUNE_TOOL_HEAD_CHARS {
+                    let idx = 1 + offset;
                     let (head, _) = truncate_chars_owned(&msg.content, PRUNE_TOOL_HEAD_CHARS);
                     msg.content = format!("{head}{TRUNCATED_NOTICE}");
+                    let new_chars = estimate_message_chars(msg);
+                    if let Some(slot) = msg_chars.get_mut(idx) {
+                        total_chars = total_chars.saturating_sub(*slot).saturating_add(new_chars);
+                        *slot = new_chars;
+                    }
                     changed = true;
                 }
             }
         }
     }
 
-    // Pass 2: if still above budget, drop oldest non-system whole turn groups
-    // (or atomic assistant+tool step groups within a single oversized turn).
+    // Pass 2: if still above budget, mark oldest non-system whole turn groups
+    // (or atomic assistant+tool step groups within a single oversized turn)
+    // and remove them in a single linear retain pass.
     let target = (u64::from(num_ctx) * 70) / 100;
     let min_keep = PRUNE_KEEP_RECENT_MESSAGES + 1;
-    while estimate_tokens(messages) > target && messages.len() > min_keep {
-        let max_removable = messages.len() - min_keep;
-        let is_user_at_1 = messages.get(1).is_some_and(|m| m.role == "user");
-        let drain_range = if is_user_at_1 {
-            let turn_len = atomic_group_len(messages, 1);
+    let total_len = messages.len();
+    let mut remaining = total_len;
+    let mut cursor = 1usize;
+    let mut remove = vec![false; total_len];
+    let mut marked_any = false;
+
+    while (total_chars as u64) / 3 + tools_tokens > target && remaining > min_keep {
+        let max_removable = remaining - min_keep;
+        let is_user = messages.get(cursor).is_some_and(|m| m.role == "user");
+        let drop_range = if is_user {
+            let turn_len = atomic_group_len(messages, cursor);
             if turn_len > 0 && turn_len <= max_removable {
-                Some(1..1 + turn_len)
+                Some(cursor..cursor + turn_len)
             } else {
-                let step_len = atomic_group_len(messages, 2);
+                let step_start = cursor + 1;
+                let step_len = atomic_group_len(messages, step_start);
                 if step_len > 0 && step_len <= max_removable {
-                    Some(2..2 + step_len)
+                    Some(step_start..step_start + step_len)
                 } else {
                     None
                 }
             }
         } else {
-            let step_len = atomic_group_len(messages, 1);
+            let step_len = atomic_group_len(messages, cursor);
             if step_len > 0 && step_len <= max_removable {
-                Some(1..1 + step_len)
+                Some(cursor..cursor + step_len)
             } else {
                 None
             }
         };
-        let Some(range) = drain_range else {
+        let Some(range) = drop_range else {
             break;
         };
-        messages.drain(range);
+        let drop_count = range.end.saturating_sub(range.start);
+        for idx in range.clone() {
+            if let Some(flag) = remove.get_mut(idx) {
+                *flag = true;
+            }
+            if let Some(&c) = msg_chars.get(idx) {
+                total_chars = total_chars.saturating_sub(c);
+            }
+        }
+        remaining = remaining.saturating_sub(drop_count);
+        if range.start == cursor {
+            cursor = range.end;
+        }
+        marked_any = true;
         changed = true;
+    }
+
+    if marked_any {
+        let mut idx = 0usize;
+        messages.retain(|_| {
+            let drop = remove.get(idx).copied().unwrap_or(false);
+            idx += 1;
+            !drop
+        });
     }
 
     changed
@@ -338,6 +390,7 @@ pub(crate) async fn run_prompt_turn(
     } else {
         &[]
     };
+    let tools_tokens = estimate_tools_tokens(active_tools);
     let think_wire = resolve_thinking_wire_value(state.thinking.as_deref(), &state.model_info);
 
     let mut total_input: u64 = 0;
@@ -353,12 +406,13 @@ pub(crate) async fn run_prompt_turn(
             });
         }
 
-        if prune_context_if_needed(
+        if prune_context_if_needed_with_tools(
             &mut state.messages,
             state.last_prompt_eval_count,
             state.num_ctx,
+            tools_tokens,
         ) {
-            state.last_prompt_eval_count = estimate_tokens(&state.messages);
+            state.last_prompt_eval_count = estimate_tokens(&state.messages) + tools_tokens;
         }
 
         let req = OllamaChatRequest {

@@ -13,6 +13,7 @@ use crate::status_bar::{
 use crate::validate::{resolve_relative_path, validate_no_control_chars};
 use anyhow::{Result, anyhow};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 pub(crate) fn parse_bool(name: &str, raw: &str) -> Result<bool> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -359,17 +360,18 @@ pub(crate) fn unset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
 
 /// Reset an option to its built-in default (`reset <option>`).
 pub(crate) fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
-    let def = AppConfig::default();
+    static DEFAULT_APP_CONFIG: LazyLock<AppConfig> = LazyLock::new(AppConfig::default);
+    let def = &*DEFAULT_APP_CONFIG;
     match name.trim() {
-        "default_agent" => cfg.default_agent = def.default_agent,
-        "default_sandbox" => cfg.default_sandbox = def.default_sandbox,
-        "skills_dir" => cfg.skills_dir = def.skills_dir,
-        "interactive_shell" => cfg.interactive_shell = def.interactive_shell,
+        "default_agent" => cfg.default_agent = def.default_agent.clone(),
+        "default_sandbox" => cfg.default_sandbox = def.default_sandbox.clone(),
+        "skills_dir" => cfg.skills_dir = def.skills_dir.clone(),
+        "interactive_shell" => cfg.interactive_shell = def.interactive_shell.clone(),
         "message_format" => cfg.message_format = def.message_format,
         "plan_banner_mode" => cfg.plan_banner_mode = def.plan_banner_mode,
         "edit_preview_lines" => cfg.edit_preview_lines = def.edit_preview_lines,
         "search_preview_lines" => cfg.search_preview_lines = def.search_preview_lines,
-        "clipboard_command" => cfg.clipboard_command = def.clipboard_command,
+        "clipboard_command" => cfg.clipboard_command = def.clipboard_command.clone(),
         "chord_timeout_ms" => cfg.keymap.chord_timeout_ms = def.keymap.chord_timeout_ms,
         "show_thoughts" => cfg.show_thoughts = def.show_thoughts,
         "collapse_tools" => cfg.collapse_tools = def.collapse_tools,
@@ -385,9 +387,9 @@ pub(crate) fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
         "mcp_enabled" => cfg.mcp.enabled = def.mcp.enabled,
         "mcp_transport" => cfg.mcp.transport = def.mcp.transport,
         "mcp_access" => cfg.mcp.access = def.mcp.access,
-        "mcp_bind" => cfg.mcp.bind = def.mcp.bind,
-        "mcp_advertise_url" => cfg.mcp.advertise_url = def.mcp.advertise_url,
-        "mcp_isolate_image" => cfg.mcp.isolate_image = def.mcp.isolate_image,
+        "mcp_bind" => cfg.mcp.bind = def.mcp.bind.clone(),
+        "mcp_advertise_url" => cfg.mcp.advertise_url = def.mcp.advertise_url.clone(),
+        "mcp_isolate_image" => cfg.mcp.isolate_image = def.mcp.isolate_image.clone(),
         "mcp_max_search_matches" => cfg.mcp.max_search_matches = def.mcp.max_search_matches,
         "mcp_max_tree_entries" => cfg.mcp.max_tree_entries = def.mcp.max_tree_entries,
         "loop_guard_mode" => cfg.loop_guard.mode = def.loop_guard.mode,
@@ -402,7 +404,7 @@ pub(crate) fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
             cfg.loop_guard.tui_trigger_after = def.loop_guard.tui_trigger_after;
         }
         "sessions_enabled" => cfg.sessions.enabled = def.sessions.enabled,
-        "sessions_db_path" => cfg.sessions.db_path = def.sessions.db_path,
+        "sessions_db_path" => cfg.sessions.db_path = def.sessions.db_path.clone(),
         "sessions_delete_agent_session_on_exit" => {
             cfg.sessions.delete_agent_session_on_exit = def.sessions.delete_agent_session_on_exit;
         }
@@ -415,32 +417,34 @@ pub(crate) fn reset_option(cfg: &mut AppConfig, name: &str) -> Result<()> {
             cfg.memory.max_memories_per_repo = def.memory.max_memories_per_repo;
         }
         "memory_max_memory_bytes" => cfg.memory.max_memory_bytes = def.memory.max_memory_bytes,
-        "container_base_image" => cfg.container_build.base_image = def.container_build.base_image,
+        "container_base_image" => {
+            cfg.container_build.base_image = def.container_build.base_image.clone();
+        }
         "container_image_prefix" => {
-            cfg.container_build.image_prefix = def.container_build.image_prefix;
+            cfg.container_build.image_prefix = def.container_build.image_prefix.clone();
         }
         "container_install_cmd" => {
-            cfg.container_build.install_cmd = def.container_build.install_cmd;
+            cfg.container_build.install_cmd = def.container_build.install_cmd.clone();
         }
-        "container_packages" => cfg.container_build.packages = def.container_build.packages,
+        "container_packages" => cfg.container_build.packages = def.container_build.packages.clone(),
         "container_packages_npm" => {
-            cfg.container_build.packages_npm = def.container_build.packages_npm;
+            cfg.container_build.packages_npm = def.container_build.packages_npm.clone();
         }
         "container_packages_pip" => {
-            cfg.container_build.packages_pip = def.container_build.packages_pip;
+            cfg.container_build.packages_pip = def.container_build.packages_pip.clone();
         }
         "container_packages_scr" => {
-            cfg.container_build.packages_scr = def.container_build.packages_scr;
+            cfg.container_build.packages_scr = def.container_build.packages_scr.clone();
         }
         "container_extra_packages" => {
-            cfg.container_build.extra_packages = def.container_build.extra_packages;
+            cfg.container_build.extra_packages = def.container_build.extra_packages.clone();
         }
-        "container_pip_venv" => cfg.container_build.pip_venv = def.container_build.pip_venv,
-        "container_run_npm" => cfg.container_build.run_npm = def.container_build.run_npm,
-        "container_run_pip" => cfg.container_build.run_pip = def.container_build.run_pip,
-        "container_run_scr" => cfg.container_build.run_scr = def.container_build.run_scr,
+        "container_pip_venv" => cfg.container_build.pip_venv = def.container_build.pip_venv.clone(),
+        "container_run_npm" => cfg.container_build.run_npm = def.container_build.run_npm.clone(),
+        "container_run_pip" => cfg.container_build.run_pip = def.container_build.run_pip.clone(),
+        "container_run_scr" => cfg.container_build.run_scr = def.container_build.run_scr.clone(),
         "containerfiles_dir" => {
-            cfg.container_build.containerfiles_dir = def.container_build.containerfiles_dir;
+            cfg.container_build.containerfiles_dir = def.container_build.containerfiles_dir.clone();
         }
         other => return Err(anyhow!("Unknown option '{other}'")),
     }

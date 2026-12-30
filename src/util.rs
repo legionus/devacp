@@ -235,14 +235,26 @@ pub(crate) fn trim_incomplete_utf8_tail(bytes: &[u8]) -> usize {
 
 /// Truncate a string cleanly along Unicode scalar boundaries, appending `"..."` if cut.
 pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_string()
-    } else if max_chars <= 3 {
-        s.chars().take(max_chars).collect()
+    let cut_limit = if max_chars <= 3 {
+        max_chars
     } else {
-        let cut: String = s.chars().take(max_chars - 3).collect();
-        format!("{cut}...")
+        max_chars - 3
+    };
+    let mut cut_byte = 0usize;
+    for (seen, (byte_idx, _)) in s.char_indices().enumerate() {
+        if seen == cut_limit {
+            cut_byte = byte_idx;
+        }
+        if seen == max_chars {
+            let head = s.get(..cut_byte).unwrap_or("");
+            return if max_chars <= 3 {
+                head.to_string()
+            } else {
+                format!("{head}...")
+            };
+        }
     }
+    s.to_string()
 }
 
 /// Return the longest valid UTF-8 prefix of `s` with byte length `<= max_bytes`.

@@ -1152,22 +1152,21 @@ pub(crate) fn match_project_in<'a>(
     repo: &RepoContext,
 ) -> Option<(&'a str, &'a ProjectConfig)> {
     let root_norm = normalize_match_path(&repo.root);
-    if let Some((name, cfg)) = projects
-        .iter()
-        .find(|(_, p)| normalize_match_path(&p.path) == root_norm)
-    {
-        return Some((name.as_str(), cfg));
-    }
-    if let Some(common) = repo.common_root.as_deref() {
-        let common_norm = normalize_match_path(common);
-        if let Some((name, cfg)) = projects
-            .iter()
-            .find(|(_, p)| normalize_match_path(&p.path) == common_norm)
-        {
+    let common_norm = repo.common_root.as_deref().map(normalize_match_path);
+    let mut common_match: Option<(&'a str, &'a ProjectConfig)> = None;
+    for (name, cfg) in projects {
+        if cfg.path == root_norm {
             return Some((name.as_str(), cfg));
         }
+        let proj_norm = normalize_match_path(&cfg.path);
+        if proj_norm == root_norm {
+            return Some((name.as_str(), cfg));
+        }
+        if common_match.is_none() && common_norm.as_deref() == Some(proj_norm.as_path()) {
+            common_match = Some((name.as_str(), cfg));
+        }
     }
-    None
+    common_match
 }
 
 /// Resolve the active sandbox preset and apply any matching project's

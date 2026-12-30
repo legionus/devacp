@@ -122,8 +122,15 @@ impl ReadOnlyLoopTracker {
         if self.cfg.mode == LoopGuardMode::Off || self.cfg.window_size == 0 {
             return (LoopVerdict::Allow, 1);
         }
-
         let in_hash = fingerprint_input(tool_name, args);
+        self.record_read_only_with_hash(in_hash, raw_output)
+    }
+
+    fn record_read_only_with_hash(
+        &mut self,
+        in_hash: String,
+        raw_output: &str,
+    ) -> (LoopVerdict, usize) {
         let out_hash = sha256_hex(raw_output.as_bytes());
         let fp = CallFingerprint { in_hash, out_hash };
 
@@ -184,7 +191,7 @@ impl ReadOnlyLoopTracker {
                 return count;
             }
         }
-        let (_, count) = self.record_read_only(tool_name, args, output_preview);
+        let (_, count) = self.record_read_only_with_hash(in_hash, output_preview);
         count
     }
 

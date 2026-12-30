@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use crate::io_util::MAX_LINE_BYTES;
-use crate::mcp::protocol::{extract_tools_call_progress_token, process_jsonrpc_message};
+use crate::mcp::protocol::{
+    dispatch_parsed_jsonrpc, extract_tools_call_progress_token_from, parse_jsonrpc_message,
+};
 use crate::mcp::tools::{McpToolContext, ToolRegistry};
 use crate::mcp::worker::{McpEditWorker, McpRepoWorker};
 use crate::repo::RepoContext;
@@ -447,14 +449,18 @@ async fn handle_mcp_post(
         return StatusCode::BAD_REQUEST.into_response();
     }
 
+    let parsed = match parse_jsonrpc_message(trimmed) {
+        Ok(req) => req,
+        Err(err) => return json_rpc_response(Some(err)),
+    };
+
     if accepts_event_stream(&headers)
-        && let Some(progress_token) = extract_tools_call_progress_token(trimmed)
+        && let Some(progress_token) = extract_tools_call_progress_token_from(&parsed)
     {
         let registry = Arc::clone(&state.registry);
-        let body_owned = trimmed.to_string();
         let mut shutdown_rx = state.shutdown_rx.clone();
         let mut rpc_fut: Pin<Box<dyn Future<Output = Option<Value>> + Send>> =
-            Box::pin(async move { process_jsonrpc_message(registry, &body_owned).await });
+            Box::pin(async move { dispatch_parsed_jsonrpc(registry, parsed).await });
 
         enum PreSseOutcome {
             Shutdown,
@@ -483,7 +489,7 @@ async fn handle_mcp_post(
         }
     }
 
-    let res = process_jsonrpc_message(Arc::clone(&state.registry), trimmed).await;
+    let res = dispatch_parsed_jsonrpc(Arc::clone(&state.registry), parsed).await;
     drop(permit);
     json_rpc_response(res)
 }

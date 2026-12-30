@@ -1530,6 +1530,24 @@ fn prepare_qemu_logs(env_name: &str) -> Result<(PathBuf, PathBuf, PathBuf)> {
     Ok((state_dir, console_log_path, stderr_log_path))
 }
 
+async fn race_qemu_exit<T, F>(
+    exit_rx: &mut Option<tokio::sync::watch::Receiver<Option<crate::lifecycle::ProcessExit>>>,
+    fut: F,
+) -> Option<T>
+where
+    F: std::future::Future<Output = T>,
+{
+    tokio::select! {
+        biased;
+        _ = async {
+            if let Some(rx) = exit_rx.as_mut() {
+                let _ = rx.wait_for(Option::is_some).await;
+            }
+        }, if exit_rx.is_some() => None,
+        out = fut => Some(out),
+    }
+}
+
 /// Live QEMU VM instance with attached `virtiofsd` daemons, ephemeral SSH
 /// credentials, temporary `run_dir`, and process-exit watcher.
 pub(crate) struct QemuInstance {
@@ -1865,53 +1883,69 @@ impl QemuInstance {
 
         let default_boot = if accel == QemuAccel::Tcg { 600 } else { 300 };
         let boot_timeout = cfg.bounded_infra_timeout(60, 900, default_boot);
-        if let Err(err) = instance.wait_for_ssh(boot_timeout).await {
+        let probe_root = cfg
+            .sandbox_prepare
+            .iter()
+            .any(|s| s.user == SandboxExecUser::Root);
+        if let Err(err) = instance.wait_for_ssh(boot_timeout, probe_root).await {
             instance.shutdown().await;
             return Err(err);
         }
         Ok(instance)
     }
 
-    async fn wait_for_ssh(&mut self, timeout: Duration) -> Result<()> {
+    async fn wait_for_ssh(&mut self, timeout: Duration, probe_root: bool) -> Result<()> {
         let deadline = tokio::time::Instant::now() + timeout;
         let probe_argv = vec!["true".to_string()];
         let empty_env = HashMap::new();
         let mut user_ready = false;
-        let mut root_ready = false;
+        let mut root_ready = !probe_root || self.ssh_user == "root";
+        let mut exit_rx = self.process.as_ref().map(ProcessWatcher::subscribe);
+        let booted_err = |console_log: &Path, state_dir: &Path| {
+            let tail = read_console_tail(console_log, 2048);
+            anyhow!(
+                "QEMU exited during boot (logs: {}): {tail}",
+                state_dir.display()
+            )
+        };
         while tokio::time::Instant::now() < deadline {
             if !self.is_alive() {
-                let tail = read_console_tail(&self.console_log_path, 2048);
-                return Err(anyhow!(
-                    "QEMU exited during boot (logs: {}): {tail}",
-                    self.state_dir.display()
-                ));
+                return Err(booted_err(&self.console_log_path, &self.state_dir));
             }
-            if !user_ready {
-                let endpoint = self.endpoint_for(SandboxExecUser::User);
-                let args = build_qemu_ssh_args(&endpoint, &empty_env, None, None, &probe_argv);
-                let mut cmd = Command::new("ssh");
-                cmd.args(&args);
-                if let Ok(out) = run_command_bounded(&mut cmd, Duration::from_secs(6), 4096).await
-                    && out.exit_code == Some(0)
-                {
-                    user_ready = true;
+            for (ready_flag, run_as) in [
+                (&mut user_ready, SandboxExecUser::User),
+                (&mut root_ready, SandboxExecUser::Root),
+            ] {
+                if *ready_flag {
+                    continue;
                 }
-            }
-            if !root_ready {
-                let endpoint = self.endpoint_for(SandboxExecUser::Root);
+                let endpoint = self.endpoint_for(run_as);
                 let args = build_qemu_ssh_args(&endpoint, &empty_env, None, None, &probe_argv);
                 let mut cmd = Command::new("ssh");
                 cmd.args(&args);
-                if let Ok(out) = run_command_bounded(&mut cmd, Duration::from_secs(6), 4096).await
+                let res = race_qemu_exit(
+                    &mut exit_rx,
+                    run_command_bounded(&mut cmd, Duration::from_secs(6), 4096),
+                )
+                .await;
+                let Some(probe_res) = res else {
+                    return Err(booted_err(&self.console_log_path, &self.state_dir));
+                };
+                if let Ok(out) = probe_res
                     && out.exit_code == Some(0)
                 {
-                    root_ready = true;
+                    *ready_flag = true;
                 }
             }
             if user_ready && root_ready {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            if race_qemu_exit(&mut exit_rx, tokio::time::sleep(Duration::from_millis(500)))
+                .await
+                .is_none()
+            {
+                return Err(booted_err(&self.console_log_path, &self.state_dir));
+            }
         }
         let tail = read_console_tail(&self.console_log_path, 2048);
         let pending = match (user_ready, root_ready) {
@@ -2273,7 +2307,7 @@ async fn ensure_prepared_qcow2(
 
     let default_boot = if accel == QemuAccel::Tcg { 600 } else { 300 };
     let boot_timeout = cfg.bounded_infra_timeout(60, 900, default_boot);
-    if let Err(err) = inst.wait_for_ssh(boot_timeout).await {
+    if let Err(err) = inst.wait_for_ssh(boot_timeout, true).await {
         inst.shutdown().await;
         return Err(err);
     }

@@ -9,7 +9,7 @@ pub(crate) mod podman;
 pub(crate) mod qemu;
 pub(crate) mod ssh;
 
-use crate::io_util::read_bounded_stream_to_log_cancellable;
+use crate::io_util::{bytes_to_string_lossy, read_bounded_stream_to_log_cancellable};
 use crate::lifecycle::{
     ContainerExit, DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW, PodmanContainerWatcher,
     RestartBudget,
@@ -1940,8 +1940,8 @@ pub(crate) async fn run_command_with_options(
     Ok(ExecOutput {
         exit_code,
         timed_out,
-        stdout: String::from_utf8_lossy(&out_bytes).into_owned(),
-        stderr: String::from_utf8_lossy(&err_bytes).into_owned(),
+        stdout: bytes_to_string_lossy(out_bytes),
+        stderr: bytes_to_string_lossy(err_bytes),
         truncated: out_trunc || err_trunc,
     })
 }

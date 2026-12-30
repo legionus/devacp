@@ -591,12 +591,19 @@ impl JsonRpcTransport {
         params: P,
         reply: PendingReply,
     ) -> Result<()> {
-        let payload = json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": serde_json::to_value(params)?
-        });
+        #[derive(Serialize)]
+        struct JsonRpcRequest<'a, T> {
+            jsonrpc: &'static str,
+            id: u64,
+            method: &'a str,
+            params: T,
+        }
+        let payload = JsonRpcRequest {
+            jsonrpc: "2.0",
+            id,
+            method,
+            params,
+        };
         let serialized = serde_json::to_string(&payload)?;
         {
             let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());

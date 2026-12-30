@@ -629,30 +629,39 @@ impl OllamaClient {
         mut cancel_rx: watch::Receiver<bool>,
         mut on_delta: impl FnMut(StreamDelta),
     ) -> Result<OllamaTurnResult> {
-        let url = format!("{}/api/chat", self.base_url);
-        let mut options = Map::new();
-        options.insert("num_ctx".to_string(), json!(req.num_ctx));
-        if let Some(temp) = req.temperature {
-            options.insert("temperature".to_string(), json!(temp));
+        #[derive(Serialize)]
+        struct OllamaWireOptions {
+            num_ctx: u32,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            temperature: Option<f32>,
+        }
+        #[derive(Serialize)]
+        struct OllamaChatWireRequest<'a> {
+            model: &'a str,
+            messages: &'a [OllamaMessage],
+            stream: bool,
+            options: OllamaWireOptions,
+            #[serde(skip_serializing_if = "<[Value]>::is_empty")]
+            tools: &'a [Value],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            think: Option<&'a Value>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            keep_alive: Option<&'a str>,
         }
 
-        let mut payload = Map::new();
-        payload.insert("model".to_string(), json!(req.model));
-        payload.insert(
-            "messages".to_string(),
-            serde_json::to_value(req.messages).context("Failed to serialize messages")?,
-        );
-        payload.insert("stream".to_string(), Value::Bool(true));
-        payload.insert("options".to_string(), Value::Object(options));
-        if !req.tools.is_empty() {
-            payload.insert("tools".to_string(), Value::Array(req.tools.to_vec()));
-        }
-        if let Some(think) = req.thinking {
-            payload.insert("think".to_string(), think);
-        }
-        if let Some(keep_alive) = req.keep_alive {
-            payload.insert("keep_alive".to_string(), json!(keep_alive));
-        }
+        let url = format!("{}/api/chat", self.base_url);
+        let wire_req = OllamaChatWireRequest {
+            model: req.model,
+            messages: req.messages,
+            stream: true,
+            options: OllamaWireOptions {
+                num_ctx: req.num_ctx,
+                temperature: req.temperature,
+            },
+            tools: req.tools,
+            think: req.thinking.as_ref(),
+            keep_alive: req.keep_alive,
+        };
 
         if *cancel_rx.borrow() {
             return Ok(OllamaTurnResult {
@@ -662,12 +671,7 @@ impl OllamaClient {
         }
 
         let headers = self.auth_headers()?;
-        let send_fut = self
-            .http
-            .post(&url)
-            .headers(headers)
-            .json(&Value::Object(payload))
-            .send();
+        let send_fut = self.http.post(&url).headers(headers).json(&wire_req).send();
 
         let resp = tokio::select! {
             biased;

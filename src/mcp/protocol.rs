@@ -25,7 +25,7 @@ where
 }
 
 #[derive(Debug, Deserialize)]
-struct JsonRpcIncoming {
+pub(crate) struct JsonRpcIncoming {
     #[serde(default, deserialize_with = "deserialize_present_value")]
     id: Option<Value>,
     method: String,
@@ -92,26 +92,26 @@ where
     Ok(())
 }
 
-/// Process a single JSON-RPC 2.0 request/notification payload.
-/// Returns `None` for notifications (requests without `id`), or `Some(response)` for requests/errors.
-pub(crate) async fn process_jsonrpc_message(
-    registry: Arc<ToolRegistry>,
-    raw: &str,
-) -> Option<Value> {
-    let req: JsonRpcIncoming = match serde_json::from_str(raw) {
-        Ok(r) => r,
-        Err(e) => {
-            return Some(json!({
-                "jsonrpc": "2.0",
-                "id": null,
-                "error": {
-                    "code": -32700,
-                    "message": format!("Parse error: {e}")
-                }
-            }));
-        }
-    };
+/// Parse a raw JSON-RPC 2.0 frame once, returning a ready-to-send parse error object on failure.
+pub(crate) fn parse_jsonrpc_message(raw: &str) -> std::result::Result<JsonRpcIncoming, Value> {
+    serde_json::from_str(raw).map_err(|e| {
+        json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": {
+                "code": -32700,
+                "message": format!("Parse error: {e}")
+            }
+        })
+    })
+}
 
+/// Dispatch a previously parsed JSON-RPC 2.0 request/notification payload.
+/// Returns `None` for notifications (requests without `id`), or `Some(response)` for requests/errors.
+pub(crate) async fn dispatch_parsed_jsonrpc(
+    registry: Arc<ToolRegistry>,
+    req: JsonRpcIncoming,
+) -> Option<Value> {
     let Some(id) = req.id else {
         tracing::debug!("MCP notification: {}", req.method);
         return None;
@@ -130,10 +130,22 @@ pub(crate) async fn process_jsonrpc_message(
     Some(handle_request(registry, id, &req.method, req.params).await)
 }
 
-/// Extract `params._meta.progressToken` from a `tools/call` JSON-RPC request
-/// when present as a string or number (per MCP progress specification).
-pub(crate) fn extract_tools_call_progress_token(raw: &str) -> Option<Value> {
-    let req: JsonRpcIncoming = serde_json::from_str(raw).ok()?;
+/// Process a single JSON-RPC 2.0 request/notification payload.
+/// Returns `None` for notifications (requests without `id`), or `Some(response)` for requests/errors.
+pub(crate) async fn process_jsonrpc_message(
+    registry: Arc<ToolRegistry>,
+    raw: &str,
+) -> Option<Value> {
+    let req = match parse_jsonrpc_message(raw) {
+        Ok(r) => r,
+        Err(err) => return Some(err),
+    };
+    dispatch_parsed_jsonrpc(registry, req).await
+}
+
+/// Extract `params._meta.progressToken` from an already-parsed `tools/call`
+/// JSON-RPC request when present as a string or number.
+pub(crate) fn extract_tools_call_progress_token_from(req: &JsonRpcIncoming) -> Option<Value> {
     req.id.as_ref().filter(|v| !v.is_null())?;
     if req.method != "tools/call" {
         return None;

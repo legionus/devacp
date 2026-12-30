@@ -30,6 +30,11 @@ impl From<std::io::Error> for BoundedReadError {
     }
 }
 
+/// Convert an owned byte buffer into a `String` without copying when it is already valid UTF-8.
+pub(crate) fn bytes_to_string_lossy(buf: Vec<u8>) -> String {
+    String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
 /// Read a single `\n`-terminated line (or EOF) capped at `max_bytes`.
 /// Returns `Ok(None)` on clean EOF.
 /// If the line exceeds `max_bytes`, drains the remainder of the line up to `\n`/EOF
@@ -50,7 +55,7 @@ pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
             if buf.is_empty() {
                 return Ok(None);
             }
-            let text = String::from_utf8_lossy(&buf).into_owned();
+            let text = bytes_to_string_lossy(buf);
             return Ok(Some(text));
         }
 
@@ -64,7 +69,7 @@ pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
                 buf.extend_from_slice(chunk);
             }
             reader.consume(chunk_len);
-            let text = String::from_utf8_lossy(&buf).into_owned();
+            let text = bytes_to_string_lossy(buf);
             return Ok(Some(text));
         }
 
@@ -97,7 +102,7 @@ pub fn read_bounded_line_sync<R: std::io::BufRead>(
             if buf.is_empty() {
                 return Ok(None);
             }
-            let text = String::from_utf8_lossy(&buf).into_owned();
+            let text = bytes_to_string_lossy(buf);
             return Ok(Some(text));
         }
 
@@ -109,7 +114,7 @@ pub fn read_bounded_line_sync<R: std::io::BufRead>(
             }
             buf.extend_from_slice(&available[..chunk_len]);
             reader.consume(chunk_len);
-            let text = String::from_utf8_lossy(&buf).into_owned();
+            let text = bytes_to_string_lossy(buf);
             return Ok(Some(text));
         }
 

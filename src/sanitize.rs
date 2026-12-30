@@ -33,6 +33,14 @@ impl TerminalSanitizer {
     }
 
     pub fn push(&mut self, input: &str) -> String {
+        self.push_inner(input, false)
+    }
+
+    pub fn push_single_line(&mut self, input: &str) -> String {
+        self.push_inner(input, true)
+    }
+
+    fn push_inner(&mut self, input: &str, single_line: bool) -> String {
         let mut out = String::with_capacity(input.len());
 
         for ch in input.chars() {
@@ -53,7 +61,7 @@ impl TerminalSanitizer {
                             saw_esc: false,
                         };
                     }
-                    '\n' => out.push('\n'),
+                    '\n' => out.push(if single_line { ' ' } else { '\n' }),
                     '\t' => out.push_str("    "),
                     '\r' => {}
                     c if is_stripped_control_or_bidi(c) => {}
@@ -154,7 +162,7 @@ pub fn sanitize_terminal_text(input: &str) -> String {
 /// Sanitize text intended for single-line UI/CLI fields (headers, status bars, labels, options)
 /// by stripping escape/control/BiDi sequences and replacing newlines with spaces.
 pub fn sanitize_single_line(input: &str) -> String {
-    sanitize_terminal_text(input).replace('\n', " ")
+    TerminalSanitizer::new().push_single_line(input)
 }
 
 #[cfg(test)]
