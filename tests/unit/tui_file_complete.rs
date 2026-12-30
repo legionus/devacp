@@ -64,3 +64,71 @@ fn collect_repo_files_skips_control_and_bidi_filenames() {
     let files = collect_repo_files(root, 64);
     assert_eq!(files, vec!["clean.rs".to_string()]);
 }
+
+#[test]
+fn file_matcher_async_load_deduplicates_and_rejects_stale_generations() {
+    let root_a = PathBuf::from("/tmp/repo-a");
+    let root_b = PathBuf::from("/tmp/repo-b");
+    let mut matcher = FileMatcher::new();
+
+    let (req_root, gen1) = matcher.begin_async_load(&root_a).expect("first load");
+    assert_eq!(req_root, root_a);
+    // Duplicate load for the same in-flight root is ignored.
+    assert!(matcher.begin_async_load(&root_a).is_none());
+
+    // Wrong generation is rejected.
+    assert!(!matcher.apply_loaded(FileIndexResult {
+        root: root_a.clone(),
+        generation: gen1.wrapping_add(99),
+        files: vec![IndexedFile {
+            path: "stale.rs".into(),
+            utf32: Utf32String::from("stale.rs"),
+        }],
+    }));
+
+    // Wrong root is rejected even with matching generation.
+    assert!(!matcher.apply_loaded(FileIndexResult {
+        root: root_b.clone(),
+        generation: gen1,
+        files: vec![IndexedFile {
+            path: "wrong_root.rs".into(),
+            utf32: Utf32String::from("wrong_root.rs"),
+        }],
+    }));
+
+    // Matching generation and root succeeds and enables cached fuzzy matching.
+    assert!(matcher.apply_loaded(FileIndexResult {
+        root: root_a.clone(),
+        generation: gen1,
+        files: vec![
+            IndexedFile {
+                path: "src/main.rs".into(),
+                utf32: Utf32String::from("src/main.rs"),
+            },
+            IndexedFile {
+                path: "src/tui/app.rs".into(),
+                utf32: Utf32String::from("src/tui/app.rs"),
+            },
+        ],
+    }));
+    // Already loaded root does not re-trigger async load.
+    assert!(matcher.begin_async_load(&root_a).is_none());
+    let hits = matcher.match_indices("tuiapp");
+    assert_eq!(
+        hits.first().and_then(|&i| matcher.path(i)),
+        Some("src/tui/app.rs")
+    );
+
+    // Invalidating during an in-flight load discards the stale completion.
+    let (_, gen2) = matcher.begin_async_load(&root_b).expect("switch root");
+    matcher.invalidate();
+    assert!(!matcher.apply_loaded(FileIndexResult {
+        root: root_b,
+        generation: gen2,
+        files: vec![IndexedFile {
+            path: "late.rs".into(),
+            utf32: Utf32String::from("late.rs"),
+        }],
+    }));
+    assert!(matcher.match_indices("").is_empty());
+}
