@@ -86,6 +86,7 @@ async fn http_mcp_enforces_security_and_serves_tools() {
     let srv = EmbeddedHttpMcp::start(repo, "127.0.0.1:0", None)
         .await
         .unwrap();
+    assert_eq!(srv.request_count(), 0);
     let host = format!("127.0.0.1:{}", srv.bind_addr.port());
     let auth = format!("Bearer {}", srv.bearer_token());
     let init_body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#;
@@ -93,6 +94,7 @@ async fn http_mcp_enforces_security_and_serves_tools() {
     // 1. Missing Authorization -> 401
     let (status, _) = send_http(srv.bind_addr, "POST", "/mcp", &[("Host", &host)], init_body).await;
     assert_eq!(status, 401);
+    assert_eq!(srv.request_count(), 1);
 
     // 2. Wrong Bearer token -> 401
     let (status, _) = send_http(
@@ -214,6 +216,7 @@ async fn http_mcp_enforces_security_and_serves_tools() {
     )
     .await;
     assert_eq!(status, 200);
+    assert_eq!(srv.request_count(), 10);
 
     srv.shutdown().await;
 }

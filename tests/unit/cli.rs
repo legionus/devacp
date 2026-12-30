@@ -589,3 +589,16 @@ fn stream_new_log_bytes_streams_multi_chunk_utf8_and_resets_on_truncate() {
     assert_eq!(offset, 5);
     assert_eq!(String::from_utf8(out2).unwrap(), "reset");
 }
+
+#[test]
+fn push_bounded_stderr_line_retains_tail_lines() {
+    let mut buf = std::collections::VecDeque::new();
+    push_bounded_stderr_line(&mut buf, "ignored".to_string(), 0);
+    assert!(buf.is_empty());
+
+    for i in 0..5 {
+        push_bounded_stderr_line(&mut buf, format!("line-{i}"), 3);
+    }
+    let collected: Vec<&str> = buf.iter().map(String::as_str).collect();
+    assert_eq!(collected, vec!["line-2", "line-3", "line-4"]);
+}
