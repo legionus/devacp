@@ -7,10 +7,14 @@ use super::schema::{ReplayRole, ReplayTurn};
 use crate::config::{AgentRuntime, McpAccessMode};
 use crate::sandbox::SandboxDriverKind;
 use crate::sanitize::sanitize_single_line;
+use crate::tui::app::ChatItem;
 use crate::util::{truncate_chars, truncate_utf8_bytes};
 
-pub(crate) fn build_replay_context(turns: &[ReplayTurn], max_bytes: usize) -> Option<String> {
-    if turns.is_empty() || max_bytes == 0 {
+fn build_replay_context_from_iter<'a>(
+    rev_turns: impl Iterator<Item = (ReplayRole, &'a str)>,
+    max_bytes: usize,
+) -> Option<String> {
+    if max_bytes == 0 {
         return None;
     }
 
@@ -24,12 +28,12 @@ pub(crate) fn build_replay_context(turns: &[ReplayTurn], max_bytes: usize) -> Op
     let mut chosen: Vec<String> = Vec::new();
     let mut used_bytes = 0usize;
 
-    for turn in turns.iter().rev() {
-        let label = match turn.role {
+    for (role, text) in rev_turns {
+        let label = match role {
             ReplayRole::User => "User",
             ReplayRole::Assistant => "Assistant",
         };
-        let entry = format!("[{label}]\n{}\n\n", turn.text.trim());
+        let entry = format!("[{label}]\n{}\n\n", text.trim());
         if used_bytes + entry.len() <= budget {
             used_bytes += entry.len();
             chosen.push(entry);
@@ -55,6 +59,35 @@ pub(crate) fn build_replay_context(turns: &[ReplayTurn], max_bytes: usize) -> Op
     }
     out.push_str(FOOTER);
     Some(out)
+}
+
+pub(crate) fn build_replay_context(turns: &[ReplayTurn], max_bytes: usize) -> Option<String> {
+    build_replay_context_from_iter(
+        turns.iter().rev().map(|t| (t.role, t.text.as_str())),
+        max_bytes,
+    )
+}
+
+pub(crate) fn build_replay_context_from_items(
+    items: &[ChatItem],
+    max_bytes: usize,
+) -> Option<String> {
+    build_replay_context_from_iter(
+        items.iter().rev().filter_map(|item| match item {
+            ChatItem::UserMessage {
+                excluded: false,
+                text,
+                ..
+            } => Some((ReplayRole::User, text.as_str())),
+            ChatItem::AssistantMessage {
+                excluded: false,
+                text,
+                ..
+            } => Some((ReplayRole::Assistant, text.as_str())),
+            _ => None,
+        }),
+        max_bytes,
+    )
 }
 
 pub(crate) fn prepend_replay_context(replay: &str, prompt: &str) -> String {

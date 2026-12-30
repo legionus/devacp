@@ -217,8 +217,8 @@ fn creates_db_with_restricted_permissions_appends_loads_and_sanitizes() {
     assert_eq!(loaded.last_model.as_deref(), Some("opencode/alt"));
     assert_eq!(loaded.last_mode.as_deref(), Some("plan"));
     assert_eq!(loaded.title, "Audit io_uring ring");
-    assert_eq!(loaded.replay_turns.len(), 2);
-    assert_eq!(loaded.replay_turns[0].text, "Hello world");
+    assert_eq!(loaded.replay_turns().len(), 2);
+    assert_eq!(loaded.replay_turns()[0].text, "Hello world");
     assert_eq!(loaded.items.len(), 4);
 
     // Export JSONL
@@ -895,7 +895,7 @@ fn excludes_deletes_and_forks_from_specific_message_seq() {
     // 1. Exclude seq2 -> kept in items (excluded=true), omitted from replay_turns & MCP read.
     assert!(store.set_event_excluded("1000-src", seq2, true).unwrap());
     let loaded = store.load_session("1000-src").unwrap();
-    assert_eq!(loaded.replay_turns.len(), 3);
+    assert_eq!(loaded.replay_turns().len(), 3);
     assert!(loaded.items.iter().any(|item| matches!(
         item,
         ChatItem::ThoughtBlock { seq: Some(s), text, .. }
@@ -908,7 +908,7 @@ fn excludes_deletes_and_forks_from_specific_message_seq() {
     )));
     assert!(
         loaded
-            .replay_turns
+            .replay_turns()
             .iter()
             .all(|t| t.text != "noisy beta answer")
     );
@@ -938,9 +938,9 @@ fn excludes_deletes_and_forks_from_specific_message_seq() {
         .unwrap();
     assert_eq!(forked.parent_session_id.as_deref(), Some("1000-src"));
     assert_eq!(forked.fork_from_seq, Some(seq3));
-    assert_eq!(forked.replay_turns.len(), 2);
-    assert_eq!(forked.replay_turns[0].text, "keep alpha question");
-    assert_eq!(forked.replay_turns[1].text, "follow-up gamma");
+    assert_eq!(forked.replay_turns().len(), 2);
+    assert_eq!(forked.replay_turns()[0].text, "keep alpha question");
+    assert_eq!(forked.replay_turns()[1].text, "follow-up gamma");
 
     // 3. Delete thought, tool_call, seq1, and seq4 in source -> recomputes aggregates and FTS.
     assert!(store.delete_event("1000-src", seq_thought).unwrap());
@@ -978,7 +978,7 @@ fn excludes_deletes_and_forks_from_specific_message_seq() {
     // Deleting parent leaves independent forked session intact.
     assert!(store.delete_session("1000-src").unwrap());
     let forked_still = store.load_session("2000-fork").unwrap();
-    assert_eq!(forked_still.replay_turns.len(), 2);
+    assert_eq!(forked_still.replay_turns().len(), 2);
 }
 
 #[test]

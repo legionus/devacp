@@ -4,10 +4,11 @@
 
 use super::SessionStore;
 use super::schema::{
-    MAX_LIST_RESULTS, build_fts_query, escape_like, normalize_tag, normalize_tag_vec,
-    parse_filter_query, split_csv_tags, unix_now,
+    MAX_LIST_RESULTS, MAX_SUMMARY_PREVIEW_CHARS, build_fts_query, escape_like, normalize_tag,
+    normalize_tag_vec, parse_filter_query, split_csv_tags, unix_now,
 };
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
+use crate::util::truncate_chars;
 use anyhow::{Result, anyhow};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
@@ -421,7 +422,7 @@ impl SessionStore {
         let limit_idx = sql_params.len() + 1;
         sql_params.push(SqlValue::Integer(capped_limit));
         let sql = format!(
-            "SELECT {MEMORY_SUMMARY_SELECT}, content FROM repo_memories
+            "SELECT {MEMORY_ENTRY_SELECT} FROM repo_memories
              WHERE {}
              ORDER BY updated_ts DESC, id DESC
              LIMIT ?{limit_idx}",
@@ -522,7 +523,15 @@ impl SessionStore {
     }
 }
 
-pub(super) const MEMORY_SUMMARY_SELECT: &str = "id, repo_root, repo_name, mem_key, title, content,
+pub(super) const MEMORY_SUMMARY_SELECT: &str =
+    "id, repo_root, repo_name, mem_key, title, SUBSTR(content, 1, 512),
+    source, agent, created_ts, updated_ts,
+    COALESCE((
+        SELECT GROUP_CONCAT(tag, ',')
+        FROM (SELECT tag FROM memory_tags WHERE memory_id = repo_memories.id ORDER BY tag ASC)
+    ), '') AS tags_csv";
+
+const MEMORY_ENTRY_SELECT: &str = "id, repo_root, repo_name, mem_key, title, content,
     source, agent, created_ts, updated_ts,
     COALESCE((
         SELECT GROUP_CONCAT(tag, ',')
@@ -548,10 +557,7 @@ pub(super) fn row_to_memory_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result
         repo_name: sanitize_single_line(&repo_name),
         key: sanitize_single_line(&key),
         title: sanitize_single_line(&title),
-        // Keep the full single-line content in the summary so display layers
-        // can clip to their actual width; per-note size is already bounded by
-        // `max_memory_bytes` at save time.
-        snippet: sanitize_single_line(&content),
+        snippet: truncate_chars(&sanitize_single_line(&content), MAX_SUMMARY_PREVIEW_CHARS),
         source: MemorySource::from_db(&source_str),
         agent: sanitize_single_line(&agent),
         created_ts: created_ts.max(0) as u64,
@@ -561,16 +567,42 @@ pub(super) fn row_to_memory_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result
 }
 
 fn row_to_memory_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryEntry> {
-    let summary = row_to_memory_summary(row)?;
-    let content: String = row.get(11)?;
+    let id: i64 = row.get(0)?;
+    let repo_root: String = row.get(1)?;
+    let repo_name: String = row.get(2)?;
+    let key: String = row.get(3)?;
+    let title: String = row.get(4)?;
+    let raw_content: String = row.get(5)?;
+    let source_str: String = row.get(6)?;
+    let agent: String = row.get(7)?;
+    let created_ts: i64 = row.get(8)?;
+    let updated_ts: i64 = row.get(9)?;
+    let tags_csv: String = row.get(10)?;
+
+    let snippet = truncate_chars(
+        &sanitize_single_line(&raw_content),
+        MAX_SUMMARY_PREVIEW_CHARS,
+    );
     Ok(MemoryEntry {
-        summary,
-        content: sanitize_terminal_text(&content),
+        summary: MemorySummary {
+            id,
+            repo_root,
+            repo_name: sanitize_single_line(&repo_name),
+            key: sanitize_single_line(&key),
+            title: sanitize_single_line(&title),
+            snippet,
+            source: MemorySource::from_db(&source_str),
+            agent: sanitize_single_line(&agent),
+            created_ts: created_ts.max(0) as u64,
+            updated_ts: updated_ts.max(0) as u64,
+            tags: split_csv_tags(&tags_csv),
+        },
+        content: sanitize_terminal_text(&raw_content),
     })
 }
 
 fn query_memory_entry_by_id(conn: &Connection, memory_id: i64) -> Result<Option<MemoryEntry>> {
-    let sql = format!("SELECT {MEMORY_SUMMARY_SELECT}, content FROM repo_memories WHERE id = ?1");
+    let sql = format!("SELECT {MEMORY_ENTRY_SELECT} FROM repo_memories WHERE id = ?1");
     Ok(conn
         .query_row(&sql, params![memory_id], row_to_memory_entry)
         .optional()?)

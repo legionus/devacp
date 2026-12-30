@@ -25,9 +25,9 @@ use anyhow::{Context, Result, anyhow};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, params_from_iter};
 use schema::{
-    MAX_LIST_RESULTS, MAX_SESSION_EVENTS, MAX_TAGS_PER_ITEM, SESSION_SUMMARY_SELECT,
-    build_fts_query, ensure_parent_dir, escape_like, init_schema, parse_filter_query,
-    query_session_tags, recompute_session_aggregates, restrict_db_permissions,
+    MAX_LIST_RESULTS, MAX_SESSION_EVENTS, MAX_SUMMARY_PREVIEW_CHARS, MAX_TAGS_PER_ITEM,
+    SESSION_SUMMARY_SELECT, build_fts_query, ensure_parent_dir, escape_like, init_schema,
+    parse_filter_query, query_session_tags, recompute_session_aggregates, restrict_db_permissions,
     row_to_session_summary,
 };
 use std::io::Write;
@@ -368,10 +368,8 @@ impl SessionStore {
 
         match &bounded {
             SessionRecord::UserMessage { text, .. } => {
-                // Keep the full single-line preview in the DB so display layers can
-                // truncate it to their actual width; text is already byte-bounded by
-                // `SessionRecord::bounded` (MAX_EVENT_TEXT_BYTES).
-                let preview = sanitize_single_line(text);
+                let preview =
+                    truncate_chars(&sanitize_single_line(text), MAX_SUMMARY_PREVIEW_CHARS);
                 tx.execute(
                     "UPDATE sessions
                      SET updated_ts = MAX(updated_ts, ?2),
@@ -653,36 +651,25 @@ impl SessionStore {
                 ],
             )?;
 
-            let mut rows_to_copy: Vec<(i64, String, String, String)> = Vec::new();
-            {
-                let mut stmt = tx.prepare(
-                    "SELECT ts, kind, text_body, payload_json FROM (
-                         SELECT seq, ts, kind, text_body, payload_json
-                         FROM session_events
-                         WHERE session_id = ?1
-                           AND excluded = 0
-                           AND kind IN ('user_message', 'assistant_message', 'thought', 'tool_call', 'plan_update', 'plan_removed')
-                           AND (?2 IS NULL OR seq <= ?2)
-                         ORDER BY seq DESC
-                         LIMIT ?3
-                     ) ORDER BY seq ASC",
-                )?;
-                let mapped = stmt.query_map(
-                    params![p.source_session_id, p.up_to_seq, MAX_SESSION_EVENTS as i64],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                )?;
-                for r in mapped {
-                    rows_to_copy.push(r?);
-                }
-            }
-
-            for (ev_ts, kind, text_body, payload_json) in rows_to_copy {
-                tx.execute(
-                    "INSERT INTO session_events (session_id, ts, kind, text_body, payload_json, excluded)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 0)",
-                    params![p.new_session_id, ev_ts, kind, text_body, payload_json],
-                )?;
-            }
+            tx.execute(
+                "INSERT INTO session_events (session_id, ts, kind, text_body, payload_json, excluded)
+                 SELECT ?1, ts, kind, text_body, payload_json, 0 FROM (
+                     SELECT seq, ts, kind, text_body, payload_json
+                     FROM session_events
+                     WHERE session_id = ?2
+                       AND excluded = 0
+                       AND kind IN ('user_message', 'assistant_message', 'thought', 'tool_call', 'plan_update', 'plan_removed')
+                       AND (?3 IS NULL OR seq <= ?3)
+                     ORDER BY seq DESC
+                     LIMIT ?4
+                 ) ORDER BY seq ASC",
+                params![
+                    p.new_session_id,
+                    p.source_session_id,
+                    p.up_to_seq,
+                    MAX_SESSION_EVENTS as i64
+                ],
+            )?;
 
             tx.execute(
                 "INSERT OR IGNORE INTO session_job_outputs (session_id, output_id)
@@ -1085,66 +1072,60 @@ impl SessionStore {
             .optional()?
             .ok_or_else(|| anyhow!("Session '{session_id}' not found for this repository"))?;
 
-        let mut stmt = conn.prepare(
-            "SELECT kind, text_body FROM session_events
+        let raw_total: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM session_events
              WHERE session_id = ?1
                AND excluded = 0
-               AND kind IN ('user_message', 'assistant_message')
-             ORDER BY seq ASC
-             LIMIT ?2",
+               AND kind IN ('user_message', 'assistant_message')",
+            params![session_id],
+            |r| r.get(0),
         )?;
-        let rows = stmt.query_map(params![session_id, MAX_SESSION_EVENTS as i64], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
-
-        let mut all_turns = Vec::new();
-        for row in rows {
-            let (kind, body) = row?;
-            let role = if kind == "user_message" {
-                ReplayRole::User
-            } else {
-                ReplayRole::Assistant
-            };
-            all_turns.push(ReplayTurn {
-                role,
-                text: sanitize_terminal_text(&body),
-            });
-        }
-
-        let total_turns = all_turns.len();
-        let cap_turns = limit.clamp(1, 50);
+        let total_turns = raw_total.max(0).min(MAX_SESSION_EVENTS as i64) as usize;
+        let cap_turns = limit
+            .clamp(1, 50)
+            .min(MAX_SESSION_EVENTS.saturating_sub(offset));
         let cap_bytes = max_bytes.clamp(256, 32 * 1024);
         let mut selected = Vec::new();
         let mut used_bytes = 0usize;
 
-        for (idx, turn) in all_turns
-            .into_iter()
-            .enumerate()
-            .skip(offset)
-            .take(cap_turns)
-        {
-            let remaining = cap_bytes.saturating_sub(used_bytes);
-            if remaining < 64 && !selected.is_empty() {
-                break;
-            }
-            let text = if turn.text.len() > remaining {
-                format!(
-                    "{}...",
-                    truncate_utf8_bytes(&turn.text, remaining.saturating_sub(3))
-                )
-            } else {
-                turn.text
-            };
-            used_bytes += text.len();
-            selected.push((
-                idx,
-                ReplayTurn {
-                    role: turn.role,
-                    text,
-                },
-            ));
-            if used_bytes >= cap_bytes {
-                break;
+        if offset < total_turns && cap_turns > 0 {
+            let mut stmt = conn.prepare(
+                "SELECT kind, text_body FROM session_events
+                 WHERE session_id = ?1
+                   AND excluded = 0
+                   AND kind IN ('user_message', 'assistant_message')
+                 ORDER BY seq ASC
+                 LIMIT ?2 OFFSET ?3",
+            )?;
+            let rows = stmt
+                .query_map(params![session_id, cap_turns as i64, offset as i64], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?;
+            for (i, row) in rows.enumerate() {
+                let (kind, body) = row?;
+                let role = if kind == "user_message" {
+                    ReplayRole::User
+                } else {
+                    ReplayRole::Assistant
+                };
+                let clean = sanitize_terminal_text(&body);
+                let remaining = cap_bytes.saturating_sub(used_bytes);
+                if remaining < 64 && !selected.is_empty() {
+                    break;
+                }
+                let text = if clean.len() > remaining {
+                    format!(
+                        "{}...",
+                        truncate_utf8_bytes(&clean, remaining.saturating_sub(3))
+                    )
+                } else {
+                    clean
+                };
+                used_bytes += text.len();
+                selected.push((offset + i, ReplayTurn { role, text }));
+                if used_bytes >= cap_bytes {
+                    break;
+                }
             }
         }
 
@@ -1211,36 +1192,124 @@ impl SessionStore {
         repo_root: Option<&Path>,
         query: Option<&str>,
     ) -> Result<String> {
-        let list = self.list_sessions(repo_root, "")?;
-        let Some(first) = list.first() else {
-            return match repo_root {
-                Some(r) => Err(anyhow!(
-                    "No saved devacp sessions found for {}",
-                    r.display()
-                )),
-                None => Err(anyhow!("No saved devacp sessions found")),
-            };
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| anyhow!("Session DB lock poisoned"))?;
+        let repo_str = repo_root.map(|r| r.to_string_lossy().into_owned());
+        let no_sessions_err = || match repo_root {
+            Some(r) => anyhow!("No saved devacp sessions found for {}", r.display()),
+            None => anyhow!("No saved devacp sessions found"),
         };
-        match query {
-            None => Ok(first.id.clone()),
-            Some(q) => {
-                let q = q.trim();
-                if q.is_empty() {
-                    return Ok(first.id.clone());
+
+        let q = query.map(str::trim).filter(|s| !s.is_empty());
+        let Some(q) = q else {
+            let latest: Option<String> = match repo_str.as_deref() {
+                Some(repo) => conn
+                    .query_row(
+                        "SELECT id FROM sessions WHERE repo_root = ?1 ORDER BY updated_ts DESC, created_ts DESC, id DESC LIMIT 1",
+                        params![repo],
+                        |r| r.get(0),
+                    )
+                    .optional()?,
+                None => conn
+                    .query_row(
+                        "SELECT id FROM sessions ORDER BY updated_ts DESC, created_ts DESC, id DESC LIMIT 1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()?,
+            };
+            return latest.ok_or_else(no_sessions_err);
+        };
+
+        let exact: Option<String> = match repo_str.as_deref() {
+            Some(repo) => conn
+                .query_row(
+                    "SELECT id FROM sessions WHERE id = ?1 AND repo_root = ?2 LIMIT 1",
+                    params![q, repo],
+                    |r| r.get(0),
+                )
+                .optional()?,
+            None => conn
+                .query_row(
+                    "SELECT id FROM sessions WHERE id = ?1 LIMIT 1",
+                    params![q],
+                    |r| r.get(0),
+                )
+                .optional()?,
+        };
+        if let Some(id) = exact {
+            return Ok(id);
+        }
+
+        let pat = format!("{}%", escape_like(q));
+        let prefix_matches: Vec<String> = match repo_str.as_deref() {
+            Some(repo) => {
+                let mut stmt = conn.prepare(
+                    "SELECT id FROM sessions
+                     WHERE id LIKE ?1 ESCAPE '\\' AND repo_root = ?2
+                     ORDER BY updated_ts DESC, id DESC
+                     LIMIT 2",
+                )?;
+                let rows = stmt.query_map(params![pat, repo], |r| r.get::<_, String>(0))?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
                 }
-                if let Some(exact) = list.iter().find(|s| s.id == q) {
-                    return Ok(exact.id.clone());
+                out
+            }
+            None => {
+                let mut stmt = conn.prepare(
+                    "SELECT id FROM sessions
+                     WHERE id LIKE ?1 ESCAPE '\\'
+                     ORDER BY updated_ts DESC, id DESC
+                     LIMIT 2",
+                )?;
+                let rows = stmt.query_map(params![pat], |r| r.get::<_, String>(0))?;
+                let mut out = Vec::new();
+                for r in rows {
+                    out.push(r?);
                 }
-                let matches: Vec<&SessionSummary> =
-                    list.iter().filter(|s| s.id.starts_with(q)).collect();
-                match matches.as_slice() {
-                    [only] => Ok(only.id.clone()),
-                    [] => Err(anyhow!("No saved session matching '{q}'")),
-                    many => Err(anyhow!(
-                        "Ambiguous session prefix '{q}' matches {} sessions",
-                        many.len()
-                    )),
+                out
+            }
+        };
+
+        match prefix_matches.as_slice() {
+            [only] => Ok(only.clone()),
+            [] => {
+                let has_any: bool = match repo_str.as_deref() {
+                    Some(repo) => conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sessions WHERE repo_root = ?1)",
+                        params![repo],
+                        |r| r.get(0),
+                    )?,
+                    None => {
+                        conn.query_row("SELECT EXISTS(SELECT 1 FROM sessions)", [], |r| r.get(0))?
+                    }
+                };
+                if !has_any {
+                    Err(no_sessions_err())
+                } else {
+                    Err(anyhow!("No saved session matching '{q}'"))
                 }
+            }
+            _ => {
+                let count: i64 = match repo_str.as_deref() {
+                    Some(repo) => conn.query_row(
+                        "SELECT COUNT(*) FROM sessions WHERE id LIKE ?1 ESCAPE '\\' AND repo_root = ?2",
+                        params![pat, repo],
+                        |r| r.get(0),
+                    )?,
+                    None => conn.query_row(
+                        "SELECT COUNT(*) FROM sessions WHERE id LIKE ?1 ESCAPE '\\'",
+                        params![pat],
+                        |r| r.get(0),
+                    )?,
+                };
+                Err(anyhow!(
+                    "Ambiguous session prefix '{q}' matches {count} sessions"
+                ))
             }
         }
     }
@@ -1321,7 +1390,6 @@ impl SessionStore {
         })?;
 
         let mut items: Vec<ChatItem> = Vec::new();
-        let mut replay_turns: Vec<ReplayTurn> = Vec::new();
         let last_acp_session_id: Option<String> = if last_acp_sid_col.is_empty() {
             None
         } else {
@@ -1358,12 +1426,6 @@ impl SessionStore {
             match rec {
                 SessionRecord::UserMessage { ts, text } => {
                     let clean = sanitize_terminal_text(&text);
-                    if !excluded {
-                        replay_turns.push(ReplayTurn {
-                            role: ReplayRole::User,
-                            text: clean.clone(),
-                        });
-                    }
                     items.push(ChatItem::UserMessage {
                         seq: Some(seq),
                         excluded,
@@ -1373,12 +1435,6 @@ impl SessionStore {
                 }
                 SessionRecord::AssistantMessage { text, .. } => {
                     let clean = sanitize_terminal_text(&text);
-                    if !excluded {
-                        replay_turns.push(ReplayTurn {
-                            role: ReplayRole::Assistant,
-                            text: clean.clone(),
-                        });
-                    }
                     items.push(ChatItem::AssistantMessage {
                         seq: Some(seq),
                         excluded,
@@ -1442,7 +1498,6 @@ impl SessionStore {
             title: resolved_title,
             items,
             plans,
-            replay_turns,
             last_acp_session_id,
             last_agent,
             last_model,

@@ -78,7 +78,6 @@ async fn runtime_manager_status_project_apply_hot_swap_and_boot_error() {
         fork_from_seq: None,
         items: vec![crate::tui::app::ChatItem::user("hi".into())],
         plans: Vec::new(),
-        replay_turns: Vec::new(),
     };
     populate_app_from_loaded(&mut app, &loaded);
     assert_eq!(

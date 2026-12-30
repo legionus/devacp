@@ -18,6 +18,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub(super) const MAX_SESSION_EVENTS: usize = 10_000;
 pub(super) const MAX_LIST_RESULTS: usize = 2_000;
 pub(super) const MAX_EVENT_TEXT_BYTES: usize = 256 * 1024;
+pub(super) const MAX_SUMMARY_PREVIEW_CHARS: usize = 512;
 pub(super) const MAX_TAGS_PER_ITEM: usize = 32;
 pub(super) const SCHEMA_VERSION: i32 = 6;
 
@@ -332,13 +333,40 @@ pub(crate) struct LoadedSession {
     pub title: String,
     pub items: Vec<ChatItem>,
     pub plans: Vec<PlanState>,
-    pub replay_turns: Vec<ReplayTurn>,
     pub last_acp_session_id: Option<String>,
     pub last_agent: Option<String>,
     pub last_model: Option<String>,
     pub last_mode: Option<String>,
     pub last_sandbox: Option<String>,
     pub agent_session_deleted: bool,
+}
+
+#[cfg(test)]
+impl LoadedSession {
+    pub(crate) fn replay_turns(&self) -> Vec<ReplayTurn> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                ChatItem::UserMessage {
+                    excluded: false,
+                    text,
+                    ..
+                } => Some(ReplayTurn {
+                    role: ReplayRole::User,
+                    text: text.clone(),
+                }),
+                ChatItem::AssistantMessage {
+                    excluded: false,
+                    text,
+                    ..
+                } => Some(ReplayTurn {
+                    role: ReplayRole::Assistant,
+                    text: text.clone(),
+                }),
+                _ => None,
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -450,7 +478,7 @@ pub(super) fn parse_filter_query(raw: &str) -> ParsedFilter {
 
 pub(super) const SESSION_SUMMARY_SELECT: &str =
     "id, parent_session_id, repo_root, repo_name, git_branch,
-    agent, model, mode, title, preview,
+    agent, model, mode, title, SUBSTR(preview, 1, 512),
     created_ts, updated_ts, message_count, last_acp_session_id, agent_session_deleted,
     COALESCE((
         SELECT GROUP_CONCAT(tag, ',')
@@ -485,7 +513,7 @@ pub(super) fn row_to_session_summary(row: &rusqlite::Row<'_>) -> rusqlite::Resul
         model: sanitize_single_line(&model),
         mode: sanitize_single_line(&mode),
         title: sanitize_single_line(&title),
-        preview: sanitize_single_line(&preview),
+        preview: truncate_chars(&sanitize_single_line(&preview), MAX_SUMMARY_PREVIEW_CHARS),
         created_ts: created_ts.max(0) as u64,
         updated_ts: updated_ts.max(0) as u64,
         message_count: message_count.max(0) as usize,
@@ -703,12 +731,9 @@ pub(super) fn recompute_session_aggregates(
             |r| r.get(0),
         )
         .optional()?;
-    // Keep the full single-line preview so display layers truncate to their
-    // actual width instead of a fixed data-layer cap; the source text is already
-    // byte-bounded by `SessionRecord::bounded` (MAX_EVENT_TEXT_BYTES).
     let preview = first_user
         .as_deref()
-        .map(sanitize_single_line)
+        .map(|s| truncate_chars(&sanitize_single_line(s), MAX_SUMMARY_PREVIEW_CHARS))
         .unwrap_or_default();
 
     let (title, created_ts): (String, i64) = tx.query_row(
@@ -741,27 +766,16 @@ pub(super) fn recompute_session_aggregates(
         )?;
     }
 
-    let mut bodies = Vec::new();
-    {
-        let mut stmt = tx.prepare(
-            "SELECT text_body FROM session_events
-             WHERE session_id = ?1
-               AND kind IN ('user_message', 'assistant_message')
-             ORDER BY seq ASC",
-        )?;
-        let rows = stmt.query_map(params![session_id], |r| r.get::<_, String>(0))?;
-        for r in rows {
-            bodies.push(r?);
-        }
-    }
-    for body in bodies {
-        if !body.trim().is_empty() {
-            tx.execute(
-                "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
-                params![session_id, body],
-            )?;
-        }
-    }
+    tx.execute(
+        "INSERT INTO session_fts (session_id, content)
+         SELECT ?1, text_body
+         FROM session_events
+         WHERE session_id = ?1
+           AND kind IN ('user_message', 'assistant_message')
+           AND TRIM(text_body) != ''
+         ORDER BY seq ASC",
+        params![session_id],
+    )?;
     Ok(())
 }
 

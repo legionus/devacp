@@ -15,8 +15,8 @@ use crate::sandbox::SandboxConfig;
 use crate::sanitize::sanitize_single_line;
 use crate::sessions::{
     CreateSessionParams, ForkSessionParams, HandoffContextParams, ResumeMetaParams, SessionLogger,
-    SessionRecord, SessionStore, build_handoff_context, build_replay_context, generate_session_id,
-    unix_now,
+    SessionRecord, SessionStore, build_handoff_context, build_replay_context,
+    build_replay_context_from_items, generate_session_id, unix_now,
 };
 use crate::tui::app::{AgentOption, AppState, ChatItem, PendingAttachment, SandboxOption};
 use crate::tui::index::AppView;
@@ -605,7 +605,7 @@ async fn run_pending_chat_action_inner(
                 app.pending_workspace_hint = workspace_hint;
                 app.pending_sandbox_notice = None;
                 app.pending_replay_context =
-                    build_replay_context(&loaded.replay_turns, sess_cfg.max_replay_bytes);
+                    build_replay_context_from_items(&loaded.items, sess_cfg.max_replay_bytes);
                 if app.pending_replay_context.is_some() {
                     "context replay on next prompt"
                 } else {
@@ -1162,7 +1162,7 @@ pub(crate) async fn rebuild_acp_session_for_context(
     }
 
     app.pending_replay_context =
-        build_replay_context(&app.active_replay_turns(), sess_cfg.max_replay_bytes);
+        build_replay_context_from_items(&app.items, sess_cfg.max_replay_bytes);
     app.pending_workspace_hint = workspace_hint;
     app.pending_sandbox_notice = None;
     app.needs_acp_rebuild = false;

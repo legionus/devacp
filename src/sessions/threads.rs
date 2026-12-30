@@ -22,7 +22,7 @@ pub(crate) fn build_threaded_rows(
     }
 
     let id_set: HashSet<String> = sessions.iter().map(|s| s.id.clone()).collect();
-    let by_id: HashMap<String, SessionSummary> =
+    let mut by_id: HashMap<String, SessionSummary> =
         sessions.into_iter().map(|s| (s.id.clone(), s)).collect();
 
     let mut children_map: HashMap<String, Vec<String>> = HashMap::new();
@@ -80,93 +80,132 @@ pub(crate) fn build_threaded_rows(
         });
     }
 
-    let mut emitter = ThreadEmitter {
-        by_id: &by_id,
-        children_map: &children_map,
-        emitted: HashSet::with_capacity(by_id.len()),
-        rows: Vec::with_capacity(by_id.len()),
-    };
-    for root_id in &roots {
-        emitter.emit(root_id, 0, "", "");
+    enum EmitTask<'a> {
+        Enter {
+            id: &'a str,
+            depth: usize,
+            branch: &'static str,
+            next_ancestor: &'static str,
+        },
+        RestorePrefix(usize),
     }
-    emitter.rows
+
+    let mut emitted: HashSet<&str> = HashSet::with_capacity(by_id.len());
+    let mut rows: Vec<ThreadedSessionRow> = Vec::with_capacity(by_id.len());
+    let mut prefix_buf = String::new();
+    let mut stack: Vec<EmitTask<'_>> = Vec::new();
+
+    for root_id in &roots {
+        stack.push(EmitTask::Enter {
+            id: root_id.as_str(),
+            depth: 0,
+            branch: "",
+            next_ancestor: "",
+        });
+        while let Some(task) = stack.pop() {
+            match task {
+                EmitTask::RestorePrefix(prev_len) => {
+                    prefix_buf.truncate(prev_len);
+                }
+                EmitTask::Enter {
+                    id,
+                    depth,
+                    branch,
+                    next_ancestor,
+                } => {
+                    if !emitted.insert(id) {
+                        continue;
+                    }
+                    if let Some(summary) = by_id.remove(id) {
+                        let tree_prefix = if branch.is_empty() {
+                            String::new()
+                        } else {
+                            let mut p = String::with_capacity(prefix_buf.len() + branch.len());
+                            p.push_str(&prefix_buf);
+                            p.push_str(branch);
+                            p
+                        };
+                        rows.push(ThreadedSessionRow {
+                            summary,
+                            depth,
+                            tree_prefix,
+                        });
+                    }
+                    if let Some(children) = children_map.get(id)
+                        && !children.is_empty()
+                    {
+                        let prev_len = prefix_buf.len();
+                        if !next_ancestor.is_empty() {
+                            prefix_buf.push_str(next_ancestor);
+                        }
+                        stack.push(EmitTask::RestorePrefix(prev_len));
+                        let len = children.len();
+                        for (i, child_id) in children.iter().enumerate().rev() {
+                            let is_last = i + 1 == len;
+                            stack.push(EmitTask::Enter {
+                                id: child_id.as_str(),
+                                depth: depth + 1,
+                                branch: if is_last { "└─> " } else { "├─> " },
+                                next_ancestor: if is_last { "    " } else { "│   " },
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    rows
 }
 
-fn mark_reachable(
-    id: &str,
-    children_map: &HashMap<String, Vec<String>>,
+fn mark_reachable<'a>(
+    start: &'a str,
+    children_map: &'a HashMap<String, Vec<String>>,
     visited: &mut HashSet<String>,
 ) {
-    if !visited.insert(id.to_string()) {
-        return;
-    }
-    if let Some(children) = children_map.get(id) {
-        for c in children {
-            mark_reachable(c, children_map, visited);
+    let mut stack = vec![start];
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id.to_string()) {
+            continue;
+        }
+        if let Some(children) = children_map.get(id) {
+            for c in children {
+                if !visited.contains(c) {
+                    stack.push(c.as_str());
+                }
+            }
         }
     }
 }
 
-fn compute_thread_max_ts(
-    id: &str,
+fn compute_thread_max_ts<'a>(
+    start: &'a str,
     by_id: &HashMap<String, SessionSummary>,
-    children_map: &HashMap<String, Vec<String>>,
+    children_map: &'a HashMap<String, Vec<String>>,
     memo: &mut HashMap<String, u64>,
     visiting: &mut HashSet<String>,
-) -> u64 {
-    if let Some(&v) = memo.get(id) {
-        return v;
-    }
-    if !visiting.insert(id.to_string()) {
-        return 0;
-    }
-    let mut best = by_id.get(id).map(|s| s.updated_ts).unwrap_or(0);
-    if let Some(children) = children_map.get(id) {
-        for c in children {
-            best = best.max(compute_thread_max_ts(
-                c,
-                by_id,
-                children_map,
-                memo,
-                visiting,
-            ));
-        }
-    }
-    visiting.remove(id);
-    memo.insert(id.to_string(), best);
-    best
-}
-
-struct ThreadEmitter<'a> {
-    by_id: &'a HashMap<String, SessionSummary>,
-    children_map: &'a HashMap<String, Vec<String>>,
-    emitted: HashSet<String>,
-    rows: Vec<ThreadedSessionRow>,
-}
-
-impl ThreadEmitter<'_> {
-    fn emit(&mut self, id: &str, depth: usize, own_prefix: &str, child_ancestor_prefix: &str) {
-        if !self.emitted.insert(id.to_string()) {
-            return;
-        }
-        let Some(summary) = self.by_id.get(id) else {
-            return;
-        };
-        self.rows.push(ThreadedSessionRow {
-            summary: summary.clone(),
-            depth,
-            tree_prefix: own_prefix.to_string(),
-        });
-
-        if let Some(children) = self.children_map.get(id) {
-            let len = children.len();
-            for (i, child_id) in children.iter().enumerate() {
-                let is_last = i + 1 == len;
-                let branch = if is_last { "└─> " } else { "├─> " };
-                let next_ancestor = if is_last { "    " } else { "│   " };
-                let child_own = format!("{child_ancestor_prefix}{branch}");
-                let next_child_anc = format!("{child_ancestor_prefix}{next_ancestor}");
-                self.emit(child_id, depth + 1, &child_own, &next_child_anc);
+) {
+    let mut stack: Vec<(&'a str, bool)> = vec![(start, false)];
+    while let Some((id, expanded)) = stack.pop() {
+        if expanded {
+            let mut best = by_id.get(id).map(|s| s.updated_ts).unwrap_or(0);
+            if let Some(children) = children_map.get(id) {
+                for c in children {
+                    best = best.max(memo.get(c).copied().unwrap_or(0));
+                }
+            }
+            visiting.remove(id);
+            memo.insert(id.to_string(), best);
+        } else {
+            if memo.contains_key(id) || !visiting.insert(id.to_string()) {
+                continue;
+            }
+            stack.push((id, true));
+            if let Some(children) = children_map.get(id) {
+                for c in children {
+                    if !memo.contains_key(c) && !visiting.contains(c) {
+                        stack.push((c.as_str(), false));
+                    }
+                }
             }
         }
     }
