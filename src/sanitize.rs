@@ -88,7 +88,7 @@ impl TerminalSanitizer {
                     other => {
                         self.state = SanitizerState::Normal;
                         if other == '\n' {
-                            out.push('\n');
+                            out.push(if single_line { ' ' } else { '\n' });
                         } else if other == '\t' {
                             out.push_str("    ");
                         } else if other == '\x1b' {
