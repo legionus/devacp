@@ -79,6 +79,7 @@ fn render_cloud_init_user_data_provisions_root_and_user_keys_and_mounts() {
             host_pubkey: "ssh-ed25519 BBBB host",
         },
         mounts: &mounts,
+        git_overlay: None,
     });
     assert!(user_data.contains("disable_root: false"));
     assert!(user_data.contains("- name: 'root'"));
@@ -202,7 +203,9 @@ fn collect_virtiofs_mounts_respects_ro_refs_and_build_dir() {
         ..Default::default()
     };
 
-    let mounts = collect_qemu_mounts(&cfg, &repo, &refs, None).unwrap();
+    let plan = collect_qemu_mounts(&cfg, &repo, &refs, None).unwrap();
+    let mounts = plan.mounts;
+    assert_eq!(plan.git_overlay, None);
     assert_eq!(mounts.len(), 3);
     assert_eq!(mounts[0].tag, "work");
     assert!(mounts[0].read_only);
@@ -226,8 +229,10 @@ fn collect_qemu_mounts_adds_skills_dir_readonly() {
         ..Default::default()
     };
 
-    let mounts =
+    let plan =
         collect_qemu_mounts(&cfg, &repo, &RefRepoRegistry::default(), Some(&skills_dir)).unwrap();
+    let mounts = plan.mounts;
+    assert_eq!(plan.git_overlay, None);
     assert_eq!(mounts.len(), 2);
     assert_eq!(mounts[1].tag, "skills");
     assert_eq!(mounts[1].host_path, skills_dir);
@@ -806,6 +811,7 @@ fn render_cloud_init_supports_linux_plan9_and_freebsd_nuageinit() {
         ssh_user: "devacp",
         keys: &keys,
         mounts: &mounts,
+        git_overlay: None,
     });
     assert!(linux_9p.contains("'9p'"));
     assert!(linux_9p.contains("'trans=virtio,version=9p2000.L,rw,nofail'"));
@@ -817,6 +823,7 @@ fn render_cloud_init_supports_linux_plan9_and_freebsd_nuageinit() {
         ssh_user: "devacp",
         keys: &keys,
         mounts: &mounts,
+        git_overlay: None,
     });
     assert!(bsd.contains("disable_root: false"));
     assert!(bsd.contains("vtnet0:"));

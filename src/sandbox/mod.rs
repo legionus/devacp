@@ -646,14 +646,40 @@ pub(crate) fn format_platform(os: Option<&str>, arch: Option<&str>) -> Option<St
     }
 }
 
-/// Protection mode for the repository's `.git` metadata inside Podman sandboxes.
+/// Inspect `repo.root/.git` without following symlinks so Podman and QEMU
+/// sandboxes reject symlinked `.git` entries consistently.
+pub(crate) fn inspect_repo_dot_git(
+    repo: &RepoContext,
+) -> Result<Option<(PathBuf, std::fs::Metadata)>> {
+    let dot_git = repo.root.join(".git");
+    let meta = match std::fs::symlink_metadata(&dot_git) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(anyhow!(
+                "Failed to inspect repository .git '{}': {e}",
+                dot_git.display()
+            ));
+        }
+    };
+    if meta.file_type().is_symlink() {
+        return Err(anyhow!(
+            "Refusing to mount symlinked '.git' ('{}')",
+            dot_git.display()
+        ));
+    }
+    Ok(Some((dot_git, meta)))
+}
+
+/// Protection mode for the repository's `.git` metadata inside owned Podman
+/// and QEMU sandboxes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SandboxGitProtection {
-    /// Leave `.git` mounted with the same mode as `/work` (default).
+    /// Leave `.git` mounted with the same mode as `/work`.
     #[default]
     Off,
-    /// Bind-mount `.git` read-only over `/work/.git` when `/work` is `rw`.
+    /// Overlay `.git` read-only over `/work/.git` when `/work` is `rw`.
     Ro,
     /// Mask `/work/.git` with an empty read-only tmpfs (or `/dev/null` for a
     /// linked worktree `.git` file).
@@ -822,11 +848,14 @@ impl SandboxConfig {
     }
 
     /// Effective `.git` protection mode: defaults to `Ro` for owned Podman
-    /// sandboxes (`driver == Podman && container.is_none()`) and `Off` otherwise.
+    /// (`driver == Podman && container.is_none()`) and QEMU sandboxes, and
+    /// `Off` otherwise.
     pub(crate) fn effective_protect_git(&self) -> SandboxGitProtection {
         match self.protect_git {
             Some(mode) => mode,
-            None if self.driver == SandboxDriverKind::Podman && self.container.is_none() => {
+            None if (self.driver == SandboxDriverKind::Podman && self.container.is_none())
+                || self.driver == SandboxDriverKind::Qemu =>
+            {
                 SandboxGitProtection::Ro
             }
             None => SandboxGitProtection::Off,
@@ -957,14 +986,6 @@ impl SandboxConfig {
                 self.validate_build_and_cache(name)?;
             }
             SandboxDriverKind::Qemu => {
-                if self
-                    .protect_git
-                    .is_some_and(|m| m != SandboxGitProtection::Off)
-                {
-                    return Err(anyhow!(
-                        "Option 'protect_git' is only supported on Podman sandboxes (environment '{name}')"
-                    ));
-                }
                 if self.container.is_some() || self.host.is_some() || self.workdir.is_some() {
                     return Err(anyhow!(
                         "QEMU environment '{name}' cannot set 'container', 'host', or 'workdir'"
@@ -1074,7 +1095,7 @@ impl SandboxConfig {
                     .is_some_and(|m| m != SandboxGitProtection::Off)
                 {
                     return Err(anyhow!(
-                        "Option 'protect_git' is only supported on Podman sandboxes (environment '{name}')"
+                        "Option 'protect_git' is only supported on owned Podman and QEMU sandboxes (environment '{name}')"
                     ));
                 }
                 if self.image.is_some()

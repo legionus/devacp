@@ -40,7 +40,7 @@ The host `devacp` process is the sole trusted broker connecting four isolated ru
   │ • Clean toolchain             │      │ • repo_edit (prepare / apply)     │
   │ • /work + optional /refs:ro   │      │ • Same kernel/container hardening │
   │   and /skills:ro              │      │ • NO /tmp tmpfs, NO HOME=/tmp     │
-  │ • Owned Podman:               │      │ • devacp (:ro) + /work (:rw)      │
+  │ • Podman / QEMU:              │      │ • devacp (:ro) + /work (:rw)      │
   │   protect_git = ro (default)  │      │ • /work/.git masked (RO empty     │
   │ • net=none default, NO tokens │      │   tmpfs or /dev/null:ro; no sym.) │
   └───────────────────────────────┘      └───────────────────────────────────┘
@@ -54,14 +54,14 @@ The host `devacp` process is the sole trusted broker connecting four isolated ru
 | Agent Runtime | None (empty `--tmpfs` on Podman) | None | `host` (default) or `bridge` (isolated) | Preset `dirs` only (`skill-dirs` masked) | Runs ACP coding agent CLI/model |
 | MCP RO Worker | `/work:ro`, `/refs/<name>:ro`, `/skills:ro` | Read-only (incl. worktree common `.git:ro`) | `none` | None (`HOME=/tmp`) | Unattended `repo_*` and `skill` tools |
 | MCP Edit Worker | `/work:rw` (`edit` mode only) | Masked (empty RO `tmpfs` or `/dev/null:ro`) | `none` | None | `repo_edit` `prepare` & `apply` only |
-| Build Sandbox | `/work` (`rw` or `ro`), optional `/refs:ro` & `/skills:ro` | `ro` default on owned Podman (`protect_git`) | `none` default | None (no agent tokens) | Builds, tests, user `:shell` |
+| Build Sandbox | `/work` (`rw` or `ro`), optional `/refs:ro` & `/skills:ro` | `ro` default on owned Podman & QEMU (`protect_git`) | `none` default | None (no agent tokens) | Builds, tests, user `:shell` |
 
 ## 2. Security & Lifecycle Invariants
 
 - **Foreground-only lifecycle:** There is no background daemon. The MCP server, agent process/container, MCP workers, and build sandbox shut down with the foreground `devacp` process (`SIGINT`/`SIGTERM`).
 - **Untrusted-agent threat model:** Every agent is treated as an untrusted client. `devacp` enforces path/symlink containment (`cap-std`), argument-injection defenses, ANSI/BiDi sanitization (`src/sanitize.rs`), bounded I/O (`src/io_util.rs`), `#![forbid(unsafe_code)]`, and never auto-approves permission prompts in code.
 - **Fail-closed MCP isolation:** Read-only repository, git, and skill tools never fall back to in-process host execution if Podman or the worker image is unavailable or fails its startup `git` readiness check.
-- **Defense-in-depth on `.git/`:** `.git/`, `.ssh/`, and `.gnupg/` are blocked by `cap-std` containment across MCP tools; the edit worker additionally masks `/work/.git` at the mount level (rejecting symlinked `.git`); owned Podman build sandboxes default to `protect_git = ro` so builds cannot plant host-executed git hooks or config.
+- **Defense-in-depth on `.git/`:** `.git/`, `.ssh/`, and `.gnupg/` are blocked by `cap-std` containment across MCP tools; the edit worker additionally masks `/work/.git` at the mount level (rejecting symlinked `.git`); owned Podman and QEMU build sandboxes default to `protect_git = ro` (guest-side overmount verified at boot on QEMU) so unprivileged builds cannot plant host-executed git hooks or config.
 
 ## 3. Isolated MCP Workers & Approval Pipeline
 

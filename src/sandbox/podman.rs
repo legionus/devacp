@@ -12,7 +12,7 @@ use crate::sandbox::{
 };
 use crate::validate::validate_host_bind_path;
 use anyhow::{Context, Result, anyhow};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
@@ -504,26 +504,6 @@ pub(crate) fn build_start_args(
     Ok(args)
 }
 
-fn inspect_repo_dot_git(repo: &RepoContext) -> Result<Option<(PathBuf, std::fs::Metadata)>> {
-    let dot_git = repo.root.join(".git");
-    let meta = match std::fs::symlink_metadata(&dot_git) {
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(anyhow!(
-                "Failed to inspect repository .git '{}': {e}",
-                dot_git.display()
-            ));
-        }
-    };
-    if meta.file_type().is_symlink() {
-        return Err(anyhow!(
-            "Refusing to mount symlinked '.git' into Podman container"
-        ));
-    }
-    Ok(Some((dot_git, meta)))
-}
-
 /// Mount `repo.root/.git` read-only at `<container_workdir>/.git` when present,
 /// rejecting symlinked `.git` entries to protect repository metadata.
 fn append_git_ro_mount(
@@ -531,7 +511,7 @@ fn append_git_ro_mount(
     repo: &RepoContext,
     container_workdir: &str,
 ) -> Result<()> {
-    let Some((dot_git, _)) = inspect_repo_dot_git(repo)? else {
+    let Some((dot_git, _)) = crate::sandbox::inspect_repo_dot_git(repo)? else {
         return Ok(());
     };
     validate_host_bind_path(&dot_git, "repository .git path")?;
@@ -548,7 +528,7 @@ pub(crate) fn append_git_mask_mount(
     repo: &RepoContext,
     container_workdir: &str,
 ) -> Result<()> {
-    let Some((dot_git, meta)) = inspect_repo_dot_git(repo)? else {
+    let Some((dot_git, meta)) = crate::sandbox::inspect_repo_dot_git(repo)? else {
         return Ok(());
     };
     if meta.is_dir() {

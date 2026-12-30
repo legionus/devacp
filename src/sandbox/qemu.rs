@@ -12,9 +12,9 @@ use crate::sandbox::iso9660::build_nocloud_iso;
 use crate::sandbox::ssh::{build_remote_exec_script, posix_shell_quote};
 use crate::sandbox::{
     AtomicSandboxState, CommandRunOptions, ExecOutput, ExecRequest, PrepareStep, QemuAccel,
-    QemuShareBackend, SandboxConfig, SandboxExecUser, SandboxLiveState, SandboxMountMode,
-    SandboxShell, format_command_failure, format_exit_code, host_arch, host_os, prepared_cache_key,
-    resolve_effective_build_dir, run_command_bounded, run_command_with_options,
+    QemuShareBackend, SandboxConfig, SandboxExecUser, SandboxGitProtection, SandboxLiveState,
+    SandboxMountMode, SandboxShell, format_command_failure, format_exit_code, host_arch, host_os,
+    prepared_cache_key, resolve_effective_build_dir, run_command_bounded, run_command_with_options,
 };
 use crate::util::{sha256_file_hex, sha256_hex, xdg_path};
 use crate::validate::{expand_tilde_path, validate_host_bind_path};
@@ -30,6 +30,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 pub(crate) const GUEST_WORKDIR: &str = "/work";
+const GUEST_WORK_GIT: &str = "/work/.git";
 const GUEST_BUILD_DIR: &str = "/build";
 pub(crate) const DEFAULT_QEMU_DISK_SIZE_GB: u32 = 20;
 
@@ -39,6 +40,20 @@ pub(crate) struct QemuHostMount {
     pub host_path: PathBuf,
     pub guest_path: String,
     pub read_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QemuGitOverlay {
+    RoShare,
+    RoFile,
+    MaskDir,
+    MaskFile,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QemuMountPlan {
+    pub mounts: Vec<QemuHostMount>,
+    pub git_overlay: Option<QemuGitOverlay>,
 }
 
 struct TempPathGuard(PathBuf, bool);
@@ -483,12 +498,64 @@ pub(crate) fn resolve_qemu_bin(arch: QemuArch, override_path: Option<&Path>) -> 
     PathBuf::from(bin_name)
 }
 
+fn resolve_qemu_git_protection(
+    cfg: &SandboxConfig,
+    repo: &RepoContext,
+    guest_os: QemuGuestOs,
+) -> Result<(Option<QemuHostMount>, Option<QemuGitOverlay>)> {
+    let mode = cfg.effective_protect_git();
+    if mode == SandboxGitProtection::Off || !repo.is_git {
+        return Ok((None, None));
+    }
+    if mode == SandboxGitProtection::Ro && cfg.mount == SandboxMountMode::Ro {
+        return Ok((None, None));
+    }
+    let Some((dot_git, meta)) = crate::sandbox::inspect_repo_dot_git(repo)? else {
+        return Ok((None, None));
+    };
+    if meta.is_dir() {
+        match mode {
+            SandboxGitProtection::Ro => {
+                validate_host_bind_path(&dot_git, "repository .git path")?;
+                Ok((
+                    Some(QemuHostMount {
+                        tag: "work-git".to_string(),
+                        host_path: dot_git,
+                        guest_path: GUEST_WORK_GIT.to_string(),
+                        read_only: true,
+                    }),
+                    Some(QemuGitOverlay::RoShare),
+                ))
+            }
+            SandboxGitProtection::Mask => Ok((None, Some(QemuGitOverlay::MaskDir))),
+            SandboxGitProtection::Off => Ok((None, None)),
+        }
+    } else if meta.is_file() {
+        if guest_os == QemuGuestOs::FreeBsd {
+            return Err(anyhow!(
+                "FreeBSD QEMU sandboxes cannot protect a linked worktree '.git' file (set mount = \"ro\" or protect_git = \"off\")"
+            ));
+        }
+        match mode {
+            SandboxGitProtection::Ro => Ok((None, Some(QemuGitOverlay::RoFile))),
+            SandboxGitProtection::Mask => Ok((None, Some(QemuGitOverlay::MaskFile))),
+            SandboxGitProtection::Off => Ok((None, None)),
+        }
+    } else {
+        Err(anyhow!(
+            "Refusing to protect unsupported '.git' entry '{}'",
+            dot_git.display()
+        ))
+    }
+}
+
 pub(crate) fn collect_qemu_mounts(
     cfg: &SandboxConfig,
     repo: &RepoContext,
     refs: &RefRepoRegistry,
     skills_dir: Option<&Path>,
-) -> Result<Vec<QemuHostMount>> {
+) -> Result<QemuMountPlan> {
+    let guest_os = QemuGuestOs::from_config(cfg)?;
     validate_host_bind_path(&repo.root, "repository root")?;
     let mut mounts = vec![QemuHostMount {
         tag: "work".to_string(),
@@ -496,6 +563,11 @@ pub(crate) fn collect_qemu_mounts(
         guest_path: GUEST_WORKDIR.to_string(),
         read_only: cfg.mount == SandboxMountMode::Ro,
     }];
+
+    let (git_mount, git_overlay) = resolve_qemu_git_protection(cfg, repo, guest_os)?;
+    if let Some(m) = git_mount {
+        mounts.push(m);
+    }
 
     if let Some(build_dir) = resolve_effective_build_dir(cfg, repo) {
         validate_host_bind_path(&build_dir, "environment build_dir")?;
@@ -540,7 +612,10 @@ pub(crate) fn collect_qemu_mounts(
         });
     }
 
-    Ok(mounts)
+    Ok(QemuMountPlan {
+        mounts,
+        git_overlay,
+    })
 }
 
 pub(crate) fn build_virtiofsd_args(
@@ -562,6 +637,20 @@ pub(crate) fn build_virtiofsd_args(
         args.push("--readonly".to_string());
     }
     args
+}
+
+/// Build the guest command used after boot to verify that `/work/.git` is
+/// mounted read-only over `/work` before accepting unprivileged commands.
+pub(crate) fn git_overlay_probe_argv(guest_os: QemuGuestOs) -> Vec<String> {
+    let script = match guest_os {
+        QemuGuestOs::Linux => {
+            "seen_work=0; while IFS=' ' read -r _ _ _ _ mp opts _; do if [ \"$mp\" = \"/work\" ]; then seen_work=1; elif [ \"$mp\" = \"/work/.git\" ] && [ \"$seen_work\" = 1 ]; then case \",$opts,\" in *,ro,*) exit 0 ;; esac; fi; done < /proc/self/mountinfo; exit 1"
+        }
+        QemuGuestOs::FreeBsd => {
+            "mount | grep -q ' on /work (' && mount | grep -q ' on /work/\\.git (.*read-only'"
+        }
+    };
+    vec!["sh".to_string(), "-c".to_string(), script.to_string()]
 }
 
 pub(crate) fn render_cloud_init_meta_data(instance_id: &str, hostname: &str) -> String {
@@ -595,6 +684,7 @@ pub(crate) struct CloudInitSpec<'a> {
     pub ssh_user: &'a str,
     pub keys: &'a CloudInitSshKeys<'a>,
     pub mounts: &'a [QemuHostMount],
+    pub git_overlay: Option<QemuGitOverlay>,
 }
 
 const ROOT_SSHD_DROPIN_PATH: &str = "/etc/ssh/sshd_config.d/00-devacp-root.conf";
@@ -642,21 +732,40 @@ fn render_linux_cloud_init_user_data(spec: &CloudInitSpec<'_>) -> String {
 
     out.push_str("runcmd:\n");
     out.push_str("  - [ sh, -c, 'systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || service ssh reload 2>/dev/null || service sshd reload 2>/dev/null || true' ]\n");
+    match spec.git_overlay {
+        Some(QemuGitOverlay::RoFile) => {
+            out.push_str("  - [ sh, -c, 'mount --bind /work/.git /work/.git && mount -o remount,bind,ro /work/.git' ]\n");
+        }
+        Some(QemuGitOverlay::MaskFile) => {
+            out.push_str("  - [ sh, -c, 'mount --bind /dev/null /work/.git && mount -o remount,bind,ro /work/.git' ]\n");
+        }
+        Some(QemuGitOverlay::RoShare | QemuGitOverlay::MaskDir) | None => {}
+    }
 
-    if !spec.mounts.is_empty() {
-        out.push_str("bootcmd:\n");
-        for m in spec.mounts {
-            let _ = writeln!(out, "  - [ mkdir, -p, {} ]", yaml_quote(&m.guest_path));
+    if !spec.mounts.is_empty() || spec.git_overlay == Some(QemuGitOverlay::MaskDir) {
+        let mkdir_mounts: Vec<&QemuHostMount> = spec
+            .mounts
+            .iter()
+            .filter(|m| m.guest_path != GUEST_WORK_GIT)
+            .collect();
+        if !mkdir_mounts.is_empty() {
+            out.push_str("bootcmd:\n");
+            for m in mkdir_mounts {
+                let _ = writeln!(out, "  - [ mkdir, -p, {} ]", yaml_quote(&m.guest_path));
+            }
         }
         out.push_str("mounts:\n");
         for m in spec.mounts {
-            let (fstype, opts) = match (spec.share_backend, m.read_only) {
-                (QemuShareBackend::VirtioFs, true) => ("virtiofs", "ro,nofail"),
-                (QemuShareBackend::VirtioFs, false) => ("virtiofs", "rw,nofail"),
-                (QemuShareBackend::Plan9, true) => {
+            let is_git_overlay = m.guest_path == GUEST_WORK_GIT;
+            let (fstype, opts) = match (spec.share_backend, m.read_only, is_git_overlay) {
+                (QemuShareBackend::VirtioFs, true, true) => ("virtiofs", "ro"),
+                (QemuShareBackend::VirtioFs, true, false) => ("virtiofs", "ro,nofail"),
+                (QemuShareBackend::VirtioFs, false, _) => ("virtiofs", "rw,nofail"),
+                (QemuShareBackend::Plan9, true, true) => ("9p", "trans=virtio,version=9p2000.L,ro"),
+                (QemuShareBackend::Plan9, true, false) => {
                     ("9p", "trans=virtio,version=9p2000.L,ro,nofail")
                 }
-                (QemuShareBackend::Plan9, false) => {
+                (QemuShareBackend::Plan9, false, _) => {
                     ("9p", "trans=virtio,version=9p2000.L,rw,nofail")
                 }
             };
@@ -667,6 +776,11 @@ fn render_linux_cloud_init_user_data(spec: &CloudInitSpec<'_>) -> String {
                 yaml_quote(&m.guest_path),
                 yaml_quote(fstype),
                 yaml_quote(opts)
+            );
+        }
+        if spec.git_overlay == Some(QemuGitOverlay::MaskDir) {
+            out.push_str(
+                "  - [ 'tmpfs', '/work/.git', 'tmpfs', 'ro,noexec,nosuid,size=1m,mode=0555', '0', '0' ]\n",
             );
         }
     }
@@ -701,10 +815,16 @@ fn render_freebsd_nuageinit_user_data(spec: &CloudInitSpec<'_>) -> String {
         yaml_quote(spec.keys.host_pubkey.trim())
     );
 
-    if !spec.mounts.is_empty() {
+    if !spec.mounts.is_empty() || spec.git_overlay == Some(QemuGitOverlay::MaskDir) {
         out.push_str("bootcmd:\n");
         out.push_str("  - 'kldload virtio_p9fs || true'\n");
+        if spec.git_overlay == Some(QemuGitOverlay::MaskDir) {
+            out.push_str("  - 'kldload tmpfs || true'\n");
+        }
         for m in spec.mounts {
+            if m.guest_path == GUEST_WORK_GIT {
+                continue;
+            }
             let cmd = format!("mkdir -p {}", posix_shell_quote(&m.guest_path));
             let _ = writeln!(out, "  - {}", yaml_quote(&cmd));
         }
@@ -716,6 +836,11 @@ fn render_freebsd_nuageinit_user_data(spec: &CloudInitSpec<'_>) -> String {
                 posix_shell_quote(&m.guest_path)
             );
             let _ = writeln!(out, "  - {}", yaml_quote(&cmd));
+        }
+        if spec.git_overlay == Some(QemuGitOverlay::MaskDir) {
+            out.push_str(
+                "  - 'mount -t tmpfs -o ro,noexec,nosuid,size=1m,mode=0555 tmpfs ''/work/.git'''\n",
+            );
         }
     }
 
@@ -1665,7 +1790,7 @@ impl QemuInstance {
             base_image
         };
 
-        let mounts = collect_qemu_mounts(cfg, repo, refs, skills_dir)?;
+        let mount_plan = collect_qemu_mounts(cfg, repo, refs, skills_dir)?;
         if repo.is_worktree
             && let Some(build_dir) = resolve_effective_build_dir(cfg, repo)
         {
@@ -1683,7 +1808,7 @@ impl QemuInstance {
             cfg,
             &repo.root,
             &backing_disk,
-            &mounts,
+            &mount_plan,
             restrict_net,
         )
         .await
@@ -1711,9 +1836,10 @@ impl QemuInstance {
         cfg: &SandboxConfig,
         repo_root: &Path,
         backing_disk: &Path,
-        mounts: &[QemuHostMount],
+        mount_plan: &QemuMountPlan,
         restrict_net: bool,
     ) -> Result<Self> {
+        let mounts = &mount_plan.mounts;
         let arch = QemuArch::from_config(cfg)?;
         let guest_os = QemuGuestOs::from_config(cfg)?;
         let share_backend = guest_os.effective_share_backend(cfg.share_backend)?;
@@ -1760,6 +1886,7 @@ impl QemuInstance {
                 host_pubkey: &host_pub,
             },
             mounts,
+            git_overlay: mount_plan.git_overlay,
         });
         let iso_bytes = build_nocloud_iso(
             "cidata",
@@ -1899,19 +2026,30 @@ impl QemuInstance {
             .sandbox_prepare
             .iter()
             .any(|s| s.user == SandboxExecUser::Root);
-        if let Err(err) = instance.wait_for_ssh(boot_timeout, probe_root).await {
+        if let Err(err) = instance
+            .wait_for_ssh(boot_timeout, probe_root, guest_os, mount_plan.git_overlay)
+            .await
+        {
             instance.shutdown().await;
             return Err(err);
         }
         Ok(instance)
     }
 
-    async fn wait_for_ssh(&mut self, timeout: Duration, probe_root: bool) -> Result<()> {
+    async fn wait_for_ssh(
+        &mut self,
+        timeout: Duration,
+        probe_root: bool,
+        guest_os: QemuGuestOs,
+        git_overlay: Option<QemuGitOverlay>,
+    ) -> Result<()> {
         let deadline = tokio::time::Instant::now() + timeout;
         let probe_argv = vec!["true".to_string()];
+        let git_probe_argv = git_overlay.map(|_| git_overlay_probe_argv(guest_os));
         let empty_env = HashMap::new();
         let mut user_ready = false;
         let mut root_ready = !probe_root || self.ssh_user == "root";
+        let mut git_protected_ready = git_overlay.is_none();
         let mut exit_rx = self.process.as_ref().map(ProcessWatcher::subscribe);
         let booted_err = |console_log: &Path, state_dir: &Path| {
             let tail = read_console_tail(console_log, 2048);
@@ -1949,7 +2087,29 @@ impl QemuInstance {
                     *ready_flag = true;
                 }
             }
-            if user_ready && root_ready {
+            if user_ready
+                && !git_protected_ready
+                && let Some(argv) = git_probe_argv.as_deref()
+            {
+                let endpoint = self.endpoint_for(SandboxExecUser::User);
+                let args = build_qemu_ssh_args(&endpoint, &empty_env, None, None, argv);
+                let mut cmd = Command::new("ssh");
+                cmd.args(&args);
+                let res = race_qemu_exit(
+                    &mut exit_rx,
+                    run_command_bounded(&mut cmd, Duration::from_secs(6), 4096),
+                )
+                .await;
+                let Some(probe_res) = res else {
+                    return Err(booted_err(&self.console_log_path, &self.state_dir));
+                };
+                if let Ok(out) = probe_res
+                    && out.exit_code == Some(0)
+                {
+                    git_protected_ready = true;
+                }
+            }
+            if user_ready && root_ready && git_protected_ready {
                 return Ok(());
             }
             if race_qemu_exit(&mut exit_rx, tokio::time::sleep(Duration::from_millis(500)))
@@ -1960,11 +2120,12 @@ impl QemuInstance {
             }
         }
         let tail = read_console_tail(&self.console_log_path, 2048);
-        let pending = match (user_ready, root_ready) {
-            (false, false) => "user and root SSH",
-            (false, true) => "user SSH",
-            (true, false) => "root SSH",
-            (true, true) => "SSH",
+        let pending = match (user_ready, root_ready, git_protected_ready) {
+            (false, false, _) => "user and root SSH",
+            (false, true, _) => "user SSH",
+            (true, false, _) => "root SSH",
+            (true, true, false) => "/work/.git read-only mount",
+            (true, true, true) => "SSH",
         };
         Err(anyhow!(
             "Timed out after {}s waiting for QEMU {pending} on port {} (logs: {}): {tail}",
@@ -2255,6 +2416,7 @@ async fn ensure_prepared_qcow2(
             host_pubkey: &host_pub,
         },
         mounts: &[],
+        git_overlay: None,
     });
     let iso_bytes = build_nocloud_iso(
         "cidata",
@@ -2319,7 +2481,7 @@ async fn ensure_prepared_qcow2(
 
     let default_boot = if accel == QemuAccel::Tcg { 600 } else { 300 };
     let boot_timeout = cfg.bounded_infra_timeout(60, 900, default_boot);
-    if let Err(err) = inst.wait_for_ssh(boot_timeout, true).await {
+    if let Err(err) = inst.wait_for_ssh(boot_timeout, true, guest_os, None).await {
         inst.shutdown().await;
         return Err(err);
     }

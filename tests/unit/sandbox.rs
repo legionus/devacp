@@ -1043,7 +1043,7 @@ async fn sandbox_session_validates_argv_root_cwd_and_local_exec_lifecycle() {
 }
 
 #[test]
-fn validate_restricts_protect_git_to_owned_podman_sandboxes() {
+fn validate_restricts_protect_git_to_owned_podman_and_qemu_sandboxes() {
     for mode in [SandboxGitProtection::Ro, SandboxGitProtection::Mask] {
         let podman_ok = SandboxConfig {
             driver: SandboxDriverKind::Podman,
@@ -1052,6 +1052,14 @@ fn validate_restricts_protect_git_to_owned_podman_sandboxes() {
             ..Default::default()
         };
         assert!(podman_ok.validate("p_ok").is_ok());
+
+        let qemu = SandboxConfig {
+            driver: SandboxDriverKind::Qemu,
+            image: Some("/tmp/vm.qcow2".into()),
+            protect_git: Some(mode),
+            ..Default::default()
+        };
+        assert!(qemu.validate("q").is_ok());
 
         let podman_ext = SandboxConfig {
             driver: SandboxDriverKind::Podman,
@@ -1068,14 +1076,6 @@ fn validate_restricts_protect_git_to_owned_podman_sandboxes() {
             ..Default::default()
         };
         assert!(ssh.validate("s").is_err());
-
-        let qemu = SandboxConfig {
-            driver: SandboxDriverKind::Qemu,
-            image: Some("/tmp/vm.qcow2".into()),
-            protect_git: Some(mode),
-            ..Default::default()
-        };
-        assert!(qemu.validate("q").is_err());
     }
 }
 
@@ -1088,6 +1088,14 @@ fn effective_protect_git_defaults_off_for_non_owned_drivers() {
     };
     assert_eq!(owned.effective_protect_git(), SandboxGitProtection::Ro);
     assert!(owned.validate("owned").is_ok());
+
+    let qemu = SandboxConfig {
+        driver: SandboxDriverKind::Qemu,
+        image: Some("/tmp/vm.qcow2".into()),
+        ..Default::default()
+    };
+    assert_eq!(qemu.effective_protect_git(), SandboxGitProtection::Ro);
+    assert!(qemu.validate("qemu").is_ok());
 
     let ext = SandboxConfig {
         driver: SandboxDriverKind::Podman,
@@ -1104,14 +1112,6 @@ fn effective_protect_git_defaults_off_for_non_owned_drivers() {
     };
     assert_eq!(ssh.effective_protect_git(), SandboxGitProtection::Off);
     assert!(ssh.validate("ssh").is_ok());
-
-    let qemu = SandboxConfig {
-        driver: SandboxDriverKind::Qemu,
-        image: Some("/tmp/vm.qcow2".into()),
-        ..Default::default()
-    };
-    assert_eq!(qemu.effective_protect_git(), SandboxGitProtection::Off);
-    assert!(qemu.validate("qemu").is_ok());
 }
 
 #[tokio::test]
