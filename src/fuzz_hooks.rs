@@ -12,7 +12,7 @@ use crate::acp::elicitation::{
 use crate::acp::rpc::IncomingRpc;
 use crate::acp::types::{QuotaSnapshot, RateLimitInfo, SessionUpdate};
 use crate::acp::wire::{AcpDialect, DecodedIncoming};
-use crate::mcp::symbols::{SymbolInfo, extract_file_symbols, find_symbols_in_file};
+use crate::mcp::symbols::{SymbolInfo, extract_file_symbols, find_symbols_in_extracted};
 use crate::mcp::tools::resolve_public_repo_path;
 use crate::repo::RepoContext;
 use crate::theme::Theme;
@@ -349,7 +349,7 @@ pub fn extract_and_find_symbols(
     let mut all_spans = Vec::new();
     flatten_symbols(&extracted, &mut all_spans);
 
-    let matches = find_symbols_in_file(path, content, query);
+    let matches = find_symbols_in_extracted(&extracted, query);
     let mut matched_spans = Vec::with_capacity(matches.len());
     for (_, sym) in matches {
         matched_spans.push(SymbolSpan {
