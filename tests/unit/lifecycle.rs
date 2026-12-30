@@ -121,7 +121,6 @@ async fn podman_watcher_cancel_interrupts_hung_is_running_check() {
 #[cfg(unix)]
 #[tokio::test]
 async fn podman_watcher_respawns_after_transient_waiter_exit() {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let spawns = Arc::new(AtomicUsize::new(0));
@@ -158,4 +157,127 @@ async fn podman_watcher_respawns_after_transient_waiter_exit() {
     assert!(watcher.is_stopped());
     assert_eq!(spawns.load(Ordering::SeqCst), 2);
     assert_eq!(checks.load(Ordering::SeqCst), 2);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn watched_container_process_reports_unexpected_process_exit() {
+    let mut child = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let child_stdin = child.stdin.take().unwrap();
+
+    let watched = WatchedContainerProcess::spawn(child, None, "test worker");
+    let mut rx = watched.subscribe();
+    assert!(watched.is_alive());
+
+    drop(child_stdin);
+    let event = tokio::time::timeout(Duration::from_secs(3), rx.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        event,
+        Some(ContainerProcessExit::Unexpected {
+            reason: "test worker exited (code 0)".to_string(),
+            from_container_watcher: false,
+        })
+    );
+    assert!(!watched.is_alive());
+    watched.teardown(Duration::ZERO).await;
+    assert!(matches!(
+        *rx.borrow(),
+        Some(ContainerProcessExit::Unexpected { .. })
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn watched_container_process_reports_podman_stop_and_teardown_marks_stopped_by_caller() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // Part 1: PodmanContainerWatcher stop while child process is still alive.
+    let mut child = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let _child_stdin = child.stdin.take().unwrap();
+
+    let waiter_stdin_slot: Arc<std::sync::Mutex<Option<tokio::process::ChildStdin>>> =
+        Arc::new(std::sync::Mutex::new(None));
+    let waiter_stdin_cb = Arc::clone(&waiter_stdin_slot);
+    let running = Arc::new(AtomicBool::new(true));
+    let running_cb = Arc::clone(&running);
+
+    let podman_watcher = PodmanContainerWatcher::spawn_with(
+        "c-watched-stop".to_string(),
+        move |_| {
+            let mut waiter = Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()?;
+            let w_stdin = waiter.stdin.take().unwrap();
+            *waiter_stdin_cb.lock().unwrap() = Some(w_stdin);
+            Ok(waiter)
+        },
+        move |_| {
+            let flag = Arc::clone(&running_cb);
+            async move { flag.load(Ordering::SeqCst) }
+        },
+        Duration::from_millis(10),
+    )
+    .unwrap();
+
+    let watched = WatchedContainerProcess::from_watchers(
+        Some(ProcessWatcher::spawn(child)),
+        Some(podman_watcher),
+        None,
+        "test agent",
+    );
+    let mut rx = watched.subscribe();
+    assert!(watched.is_alive());
+
+    running.store(false, Ordering::SeqCst);
+    let w_stdin = waiter_stdin_slot.lock().unwrap().take().unwrap();
+    drop(w_stdin);
+
+    let event = tokio::time::timeout(Duration::from_secs(3), rx.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+    assert!(matches!(
+        event,
+        Some(ContainerProcessExit::Unexpected {
+            from_container_watcher: true,
+            ..
+        })
+    ));
+    assert!(!watched.is_alive());
+    watched.teardown(Duration::ZERO).await;
+
+    // Part 2: explicit teardown marks StoppedByCaller without Unexpected event.
+    let mut child2 = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let _child2_stdin = child2.stdin.take().unwrap();
+    let watched2 = WatchedContainerProcess::spawn(child2, None, "test agent");
+    let rx2 = watched2.subscribe();
+    assert!(watched2.is_alive());
+    watched2.teardown(Duration::ZERO).await;
+    assert_eq!(*rx2.borrow(), Some(ContainerProcessExit::StoppedByCaller));
 }
