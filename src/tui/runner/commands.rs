@@ -14,7 +14,7 @@ use crate::tui::markdown::extract_last_code_block;
 use crate::tui::runner::PendingChatAction;
 use crate::tui::runner::RunnerEnv;
 use crate::tui::runner::actions::{
-    MAX_PENDING_ATTACHMENTS, build_attachment_from_path, fork_session_and_attach,
+    MAX_PENDING_ATTACHMENTS, build_attachment_from_path_async, fork_session_and_attach,
     open_existing_session, start_new_chat_session,
 };
 use crate::tui::runner::events::{
@@ -342,7 +342,7 @@ async fn execute_command_call(
             handle_tag_command(app, logger, store, &call.args);
         }
         CommandId::Repo => {
-            handle_repo_command(app);
+            handle_repo_command(app).await;
         }
         CommandId::Diff => {
             if matches!(call.args.as_slice(), [arg] if arg.eq_ignore_ascii_case("pager")) {
@@ -472,7 +472,7 @@ async fn execute_command_call(
             });
         }
         CommandId::Attach => {
-            handle_attach_command(app, runtime_mgr, &call.args);
+            handle_attach_command(app, runtime_mgr, &call.args).await;
         }
         CommandId::PasteAttachment => {
             handle_paste_attachment_command(app, runtime_mgr).await;
@@ -950,17 +950,34 @@ fn handle_tag_command(
     app.flushed_item_count = app.items.len();
 }
 
-fn handle_repo_command(app: &mut AppState) {
-    app.repo.refresh_git_meta();
+async fn handle_repo_command(app: &mut AppState) {
+    let mut repo_clone = app.repo.clone();
+    let (updated_repo, dirty_count) = tokio::task::spawn_blocking(move || {
+        repo_clone.refresh_git_meta();
+        let count = if repo_clone.is_git {
+            repo_clone
+                .run_git(&["status", "--short"])
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| !l.is_empty())
+                .count()
+        } else {
+            0
+        };
+        (repo_clone, count)
+    })
+    .await
+    .unwrap_or_else(|_| (app.repo.clone(), 0));
+    app.repo.is_git = updated_repo.is_git;
+    app.repo.branch = updated_repo.branch;
+    app.repo.head_short = updated_repo.head_short;
     let info = if app.repo.is_git {
-        let dirty = app.repo.run_git(&["status", "--short"]).unwrap_or_default();
-        let count = dirty.lines().filter(|l| !l.is_empty()).count();
         format!(
             "Repo: {} | branch: {} | HEAD: {} | dirty files: {}",
             app.repo.root.display(),
             app.repo.branch.as_deref().unwrap_or("?"),
             app.repo.head_short.as_deref().unwrap_or("?"),
-            count
+            dirty_count
         )
     } else {
         format!("Directory: {} (not a git repo)", app.repo.root.display())
@@ -1014,7 +1031,7 @@ fn handle_shell_command(app: &mut AppState, args: &[String]) -> Option<TerminalE
     }
 }
 
-fn handle_attach_command(app: &mut AppState, runtime_mgr: &RuntimeManager, args: &[String]) {
+async fn handle_attach_command(app: &mut AppState, runtime_mgr: &RuntimeManager, args: &[String]) {
     if args.is_empty() {
         if app.pending_attachments.is_empty() {
             app.items.push(ChatItem::SystemNotice(
@@ -1062,7 +1079,13 @@ fn handle_attach_command(app: &mut AppState, runtime_mgr: &RuntimeManager, args:
         ));
         return;
     };
-    match build_attachment_from_path(&app.repo, &path, &rt.init.agent_capabilities.prompt) {
+    match build_attachment_from_path_async(
+        app.repo.clone(),
+        path.clone(),
+        rt.init.agent_capabilities.prompt.clone(),
+    )
+    .await
+    {
         Ok(att) => {
             let label = att.label.clone();
             app.pending_attachments.push(att);
@@ -1329,7 +1352,11 @@ async fn handle_index_open(
             let Some(mem) = app.index.selected_memory().cloned() else {
                 return;
             };
-            match store.get_memory_by_id(mem.id) {
+            let mem_id = mem.id;
+            match store
+                .run_blocking(move |s| s.get_memory_by_id(mem_id))
+                .await
+            {
                 Ok(Some(entry)) => {
                     app.modal = Some(ActiveModal::MemoryViewer { entry, scroll: 0 });
                 }

@@ -1140,6 +1140,18 @@ fn read_sha256_sidecar(dest: &Path) -> Option<(String, String)> {
     Some((source?, unpacked?))
 }
 
+async fn sha256_file_hex_async(path: PathBuf) -> Result<String> {
+    tokio::task::spawn_blocking(move || sha256_file_hex(&path))
+        .await
+        .context("SHA-256 hashing task panicked")?
+}
+
+async fn verify_cached_image_sha256_async(dest: PathBuf, expected: String) -> Result<()> {
+    tokio::task::spawn_blocking(move || verify_cached_image_sha256(&dest, &expected))
+        .await
+        .context("SHA-256 verification task panicked")?
+}
+
 fn verify_cached_image_sha256(dest: &Path, expected: &str) -> Result<()> {
     if let Some((source_sha, unpacked_sha)) = read_sha256_sidecar(dest) {
         if !source_sha.eq_ignore_ascii_case(expected) {
@@ -1236,7 +1248,7 @@ pub(crate) async fn ensure_base_image(cfg: &SandboxConfig) -> Result<PathBuf> {
         }
 
         if let Some(expected) = cfg.image_sha256.as_deref() {
-            let actual = sha256_file_hex(&tmp)?;
+            let actual = sha256_file_hex_async(tmp.clone()).await?;
             if !actual.eq_ignore_ascii_case(expected) {
                 return Err(anyhow!(
                     "SHA-256 mismatch for downloaded QEMU image '{url}': expected {expected}, got {actual}"
@@ -1270,7 +1282,7 @@ pub(crate) async fn ensure_base_image(cfg: &SandboxConfig) -> Result<PathBuf> {
             let mut unpack_guard = TempPathGuard::new(tmp_unpacked.clone());
             decompress_image_file(compression, &tmp, &tmp_unpacked, timeout).await?;
             if let Some(expected) = cfg.image_sha256.as_deref() {
-                let unpacked_sha = sha256_file_hex(&tmp_unpacked)?;
+                let unpacked_sha = sha256_file_hex_async(tmp_unpacked.clone()).await?;
                 write_sha256_sidecar(&dest, expected, &unpacked_sha)?;
             }
             std::fs::rename(&tmp_unpacked, &dest).with_context(|| {
@@ -1283,7 +1295,7 @@ pub(crate) async fn ensure_base_image(cfg: &SandboxConfig) -> Result<PathBuf> {
             return Ok(dest);
         }
     } else if let Some(expected) = cfg.image_sha256.as_deref() {
-        verify_cached_image_sha256(&dest, expected)?;
+        verify_cached_image_sha256_async(dest.clone(), expected.to_string()).await?;
     }
 
     if is_local_override {

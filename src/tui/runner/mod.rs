@@ -1211,7 +1211,7 @@ async fn event_loop(
                         items_dirty = true;
                     }
                     Some(Ok(Event::Paste(raw))) => {
-                        handle_paste_event_with_runtime(app, Some(runtime_mgr), &raw);
+                        handle_paste_event_with_runtime(app, Some(runtime_mgr), &raw).await;
                         dirty = true;
                         immediate_draw = true;
                         items_dirty = true;
@@ -1671,21 +1671,59 @@ pub(crate) fn detect_dropped_repo_file_path(repo: &RepoContext, raw: &str) -> Op
 
 #[cfg(test)]
 fn handle_paste_event(app: &mut AppState, raw: &str) {
-    handle_paste_event_with_runtime(app, None, raw);
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    handle_paste_text(app, &normalized);
 }
 
-fn handle_paste_event_with_runtime(
+async fn handle_paste_event_with_runtime(
     app: &mut AppState,
     runtime_mgr: Option<&RuntimeManager>,
     raw: &str,
 ) {
     let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    if app.modal.is_none()
+        && app.view == AppView::Chat
+        && app.chat_focus == ChatFocus::Input
+        && let Some(rt_mgr) = runtime_mgr
+        && let Some(rel_path) = detect_dropped_repo_file_path(&app.repo, &normalized)
+        && !app.read_only
+        && app.pending_attachments.len() < actions::MAX_PENDING_ATTACHMENTS
+        && let RuntimeState::Ready(rt) = &rt_mgr.state
+    {
+        match actions::build_attachment_from_path_async(
+            app.repo.clone(),
+            rel_path.clone(),
+            rt.init.agent_capabilities.prompt.clone(),
+        )
+        .await
+        {
+            Ok(att) => {
+                let label = att.label.clone();
+                app.pending_attachments.push(att);
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Attached dropped file: {label}"
+                )));
+            }
+            Err(e) => {
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Cannot attach dropped file '{}': {}",
+                    sanitize_single_line(&rel_path),
+                    sanitize_single_line(&e.to_string())
+                )));
+            }
+        }
+        return;
+    }
+    handle_paste_text(app, &normalized);
+}
+
+fn handle_paste_text(app: &mut AppState, normalized: &str) {
     if let Some(ActiveModal::MemoryEditor(ed)) = &mut app.modal {
         let is_content = ed.focus == MemoryEditorField::Content;
         let sanitized = if is_content {
-            sanitize_terminal_text(&normalized)
+            sanitize_terminal_text(normalized)
         } else {
-            sanitize_single_line(&normalized)
+            sanitize_single_line(normalized)
         };
         let remaining = crate::tui::editor::MAX_CHAT_EDITOR_BYTES
             .saturating_sub(ed.active_buffer_mut().text.len());
@@ -1699,7 +1737,7 @@ fn handle_paste_event_with_runtime(
 
     if let Some(ActiveModal::Elicitation(state)) = &mut app.modal {
         if let Some(buf) = state.focused_text_buffer_mut() {
-            let sanitized = sanitize_single_line(&normalized);
+            let sanitized = sanitize_single_line(normalized);
             let remaining = crate::acp::elicitation::MAX_ELICITATION_STRING_VALUE_BYTES
                 .saturating_sub(buf.text.len());
             let bounded = truncate_utf8_bytes(&sanitized, remaining);
@@ -1712,7 +1750,7 @@ fn handle_paste_event_with_runtime(
     }
 
     if matches!(app.modal, Some(ActiveModal::Help)) && app.help_search.editing {
-        let sanitized = sanitize_single_line(&normalized);
+        let sanitized = sanitize_single_line(normalized);
         let remaining = crate::tui::editor::MAX_CHAT_EDITOR_BYTES
             .saturating_sub(app.help_search.input.text.len());
         let bounded = truncate_utf8_bytes(&sanitized, remaining);
@@ -1728,7 +1766,7 @@ fn handle_paste_event_with_runtime(
     }
 
     if let Some(mb) = app.minibuffer.as_mut() {
-        let sanitized = sanitize_single_line(&normalized);
+        let sanitized = sanitize_single_line(normalized);
         let remaining = crate::tui::editor::MAX_CHAT_EDITOR_BYTES.saturating_sub(mb.buf.text.len());
         let bounded = truncate_utf8_bytes(&sanitized, remaining);
         if !bounded.is_empty() {
@@ -1762,35 +1800,7 @@ fn handle_paste_event_with_runtime(
     }
 
     if app.chat_focus == ChatFocus::Input {
-        if let Some(rt_mgr) = runtime_mgr
-            && let Some(rel_path) = detect_dropped_repo_file_path(&app.repo, &normalized)
-            && !app.read_only
-            && app.pending_attachments.len() < actions::MAX_PENDING_ATTACHMENTS
-            && let RuntimeState::Ready(rt) = &rt_mgr.state
-        {
-            match actions::build_attachment_from_path(
-                &app.repo,
-                &rel_path,
-                &rt.init.agent_capabilities.prompt,
-            ) {
-                Ok(att) => {
-                    let label = att.label.clone();
-                    app.pending_attachments.push(att);
-                    app.items.push(ChatItem::SystemNotice(format!(
-                        "Attached dropped file: {label}"
-                    )));
-                }
-                Err(e) => {
-                    app.items.push(ChatItem::SystemNotice(format!(
-                        "Cannot attach dropped file '{}': {}",
-                        sanitize_single_line(&rel_path),
-                        sanitize_single_line(&e.to_string())
-                    )));
-                }
-            }
-            return;
-        }
-        let sanitized = sanitize_terminal_text(&normalized);
+        let sanitized = sanitize_terminal_text(normalized);
         app.insert_pasted_text(&sanitized);
     }
 }

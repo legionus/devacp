@@ -1875,16 +1875,10 @@ pub(crate) async fn run_command_with_options(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    let log_sink = opts
-        .log_file
-        .and_then(|p| {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(p)
-                .ok()
-        })
-        .map(|f| Arc::new(std::sync::Mutex::new(f)));
+    let log_sink = match opts.log_file {
+        Some(p) => crate::io_util::open_async_log_append(p).await,
+        None => None,
+    };
 
     let mut child = cmd.spawn().context("Failed to spawn environment command")?;
     let mut stdout = child

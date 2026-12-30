@@ -139,8 +139,50 @@ pub async fn read_bounded_stream<R: AsyncRead + Unpin>(
     read_bounded_stream_to_log(reader, max_bytes, None).await
 }
 
+/// Shared buffered async log sink used by bounded stream readers and build pumps.
+pub type AsyncLogSink = std::sync::Arc<tokio::sync::Mutex<tokio::io::BufWriter<tokio::fs::File>>>;
+
+const ASYNC_LOG_BUFFER_BYTES: usize = 16 * 1024;
+
+pub async fn open_async_log_append(path: &std::path::Path) -> Option<AsyncLogSink> {
+    let file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .await
+        .ok()?;
+    Some(std::sync::Arc::new(tokio::sync::Mutex::new(
+        tokio::io::BufWriter::with_capacity(ASYNC_LOG_BUFFER_BYTES, file),
+    )))
+}
+
+pub async fn open_async_log_truncate(path: &std::path::Path) -> Option<AsyncLogSink> {
+    let file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .await
+        .ok()?;
+    Some(std::sync::Arc::new(tokio::sync::Mutex::new(
+        tokio::io::BufWriter::with_capacity(ASYNC_LOG_BUFFER_BYTES, file),
+    )))
+}
+
+pub async fn write_async_log(log: &AsyncLogSink, data: &[u8]) {
+    use tokio::io::AsyncWriteExt;
+    let mut guard = log.lock().await;
+    let _ = guard.write_all(data).await;
+}
+
+pub async fn flush_async_log(log: &AsyncLogSink) {
+    use tokio::io::AsyncWriteExt;
+    let mut guard = log.lock().await;
+    let _ = guard.flush().await;
+}
+
 /// Read an entire `AsyncRead` stream into memory capped at `max_bytes` while
-/// streaming every raw chunk live into an optional log file.
+/// streaming every raw chunk live into an optional buffered async log file.
 ///
 /// When `max_bytes >= 128` and the stream exceeds `max_bytes`, preserves a
 /// head (25%) and tail (75%) slice separated by an omission marker so build
@@ -148,7 +190,7 @@ pub async fn read_bounded_stream<R: AsyncRead + Unpin>(
 pub async fn read_bounded_stream_to_log<R: AsyncRead + Unpin>(
     reader: &mut R,
     max_bytes: usize,
-    log: Option<std::sync::Arc<std::sync::Mutex<std::fs::File>>>,
+    log: Option<AsyncLogSink>,
 ) -> std::io::Result<(Vec<u8>, bool)> {
     read_bounded_stream_to_log_cancellable(reader, max_bytes, log, None).await
 }
@@ -207,11 +249,10 @@ fn finalize_bounded_stream(
 pub async fn read_bounded_stream_to_log_cancellable<R: AsyncRead + Unpin>(
     reader: &mut R,
     max_bytes: usize,
-    log: Option<std::sync::Arc<std::sync::Mutex<std::fs::File>>>,
+    log: Option<AsyncLogSink>,
     mut stop_rx: Option<tokio::sync::oneshot::Receiver<()>>,
 ) -> std::io::Result<(Vec<u8>, bool)> {
     use std::collections::VecDeque;
-    use std::io::Write;
 
     const MIN_HEAD_TAIL_CAP: usize = 128;
     const MARKER_RESERVE: usize = 64;
@@ -240,6 +281,9 @@ pub async fn read_bounded_stream_to_log_cancellable<R: AsyncRead + Unpin>(
                 tokio::select! {
                     biased;
                     _ = rx => {
+                        if let Some(ref sink) = log {
+                            flush_async_log(sink).await;
+                        }
                         return Ok(finalize_bounded_stream(
                             head,
                             tail,
@@ -255,6 +299,9 @@ pub async fn read_bounded_stream_to_log_cancellable<R: AsyncRead + Unpin>(
             None => reader.read(&mut chunk).await?,
         };
         if n == 0 {
+            if let Some(ref sink) = log {
+                flush_async_log(sink).await;
+            }
             return Ok(finalize_bounded_stream(
                 head,
                 tail,
@@ -266,11 +313,8 @@ pub async fn read_bounded_stream_to_log_cancellable<R: AsyncRead + Unpin>(
         }
 
         let data = chunk.get(..n).unwrap_or(&chunk);
-        if let Some(ref log_file) = log
-            && let Ok(mut guard) = log_file.lock()
-        {
-            let _ = guard.write_all(data);
-            let _ = guard.flush();
+        if let Some(ref sink) = log {
+            write_async_log(sink, data).await;
         }
 
         if !head_tail_enabled {

@@ -953,9 +953,12 @@ impl ToolRegistry {
 
         let (resolved_uuid, job_label) = if let Ok(uuid_str) = validate_output_id(&raw_id) {
             let from_store = if let Some(store_ctx) = &self.store_ctx {
+                let uuid_clone = uuid_str.clone();
+                let repo_clone = repo_root.clone();
                 store_ctx
                     .store
-                    .get_sandbox_job_output(&uuid_str, &repo_root)
+                    .run_blocking(move |s| s.get_sandbox_job_output(&uuid_clone, &repo_clone))
+                    .await
                     .map_err(|e| ToolError::Execution(e.to_string()))?
             } else {
                 None

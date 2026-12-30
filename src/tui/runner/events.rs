@@ -737,10 +737,13 @@ pub(crate) async fn switch_agent_preset(
     }
 
     flush_unlogged_items(app, logger);
-    let was_persisted = app
-        .devacp_session_id
-        .as_deref()
-        .is_some_and(|sid| store.session_exists(sid));
+    let was_persisted = match app.devacp_session_id.clone() {
+        Some(sid) => store
+            .run_blocking(move |s| Ok(s.session_exists(&sid)))
+            .await
+            .unwrap_or(false),
+        None => false,
+    };
     let deferred_tags = logger
         .as_ref()
         .map(|l| l.pending_tags().to_vec())

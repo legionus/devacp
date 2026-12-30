@@ -1769,6 +1769,18 @@ impl SessionLogger {
 }
 
 impl SessionStore {
+    /// Run a blocking SQLite operation on Tokio's blocking thread pool.
+    pub(crate) async fn run_blocking<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&SessionStore) -> Result<T> + Send + 'static,
+    {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || f(&store))
+            .await
+            .map_err(|e| anyhow!("Session DB task panicked: {e}"))?
+    }
+
     /// Return up to `limit` unique non-empty user prompts for `repo_root`, ordered newest-first.
     pub(crate) fn recent_repo_prompts(
         &self,

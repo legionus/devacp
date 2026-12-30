@@ -14,10 +14,8 @@ use crate::util::{sha256_hex, xdg_path};
 use crate::validate::validate_safe_token;
 use anyhow::{Context, Result, anyhow};
 use std::collections::BTreeSet;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::BufReader;
 use tokio::process::Command;
@@ -133,33 +131,24 @@ impl Drop for TempBuildDir {
     }
 }
 
-pub(crate) fn open_build_log(path: &Path) -> Option<Arc<Mutex<std::fs::File>>> {
+pub(crate) async fn open_build_log(path: &Path) -> Option<crate::io_util::AsyncLogSink> {
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = tokio::fs::create_dir_all(parent).await;
     }
-    std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(path)
-        .ok()
-        .map(|f| Arc::new(Mutex::new(f)))
+    crate::io_util::open_async_log_truncate(path).await
 }
 
 pub(crate) async fn pump_build_stream<R: tokio::io::AsyncRead + Unpin>(
     reader: R,
-    log: Option<Arc<Mutex<std::fs::File>>>,
+    log: Option<crate::io_util::AsyncLogSink>,
     line_tx: mpsc::Sender<String>,
 ) {
     let mut buf = BufReader::new(reader);
     loop {
         match read_bounded_line(&mut buf, MAX_BUILD_LOG_LINE_BYTES).await {
             Ok(Some(raw)) => {
-                if let Some(ref f) = log
-                    && let Ok(mut guard) = f.lock()
-                {
-                    let _ = guard.write_all(raw.as_bytes());
-                    let _ = guard.flush();
+                if let Some(ref sink) = log {
+                    crate::io_util::write_async_log(sink, raw.as_bytes()).await;
                 }
                 let clean = sanitize_single_line(&raw);
                 if !clean.is_empty() && line_tx.send(clean).await.is_err() {
@@ -184,6 +173,9 @@ pub(crate) async fn pump_build_stream<R: tokio::io::AsyncRead + Unpin>(
                 break;
             }
         }
+    }
+    if let Some(ref sink) = log {
+        crate::io_util::flush_async_log(sink).await;
     }
 }
 
@@ -253,14 +245,16 @@ pub(crate) async fn run_podman_build_streaming(
 ) -> Result<()> {
     let temp = TempBuildDir::create(spec.context_prefix)?;
     let containerfile_path = temp.path().join("Containerfile");
-    std::fs::write(&containerfile_path, spec.containerfile_content).with_context(|| {
-        format!(
-            "Failed to write Containerfile to '{}'",
-            containerfile_path.display()
-        )
-    })?;
+    tokio::fs::write(&containerfile_path, spec.containerfile_content)
+        .await
+        .with_context(|| {
+            format!(
+                "Failed to write Containerfile to '{}'",
+                containerfile_path.display()
+            )
+        })?;
 
-    let log_file = open_build_log(spec.log_path);
+    let log_file = open_build_log(spec.log_path).await;
     let args = build_podman_build_args(spec, &containerfile_path, temp.path());
 
     let mut child = Command::new("podman")

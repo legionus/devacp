@@ -98,8 +98,8 @@ fn prefers_custom_containerfile_override_when_present() {
     assert!(rendered.content.contains("echo custom"));
 }
 
-#[test]
-fn containerfile_source_label_temp_dir_log_and_validation() {
+#[tokio::test]
+async fn containerfile_source_label_temp_dir_log_and_validation() {
     assert_eq!(
         ContainerfileSource::Generated.display_label(),
         "generated from recipe"
@@ -131,7 +131,7 @@ fn containerfile_source_label_temp_dir_log_and_validation() {
 
     let log_dir = tempfile::tempdir().unwrap();
     let log_path = log_dir.path().join("nested/build.log");
-    let log_file = open_build_log(&log_path);
+    let log_file = open_build_log(&log_path).await;
     assert!(log_file.is_some());
     assert!(log_path.exists());
 }
@@ -140,7 +140,7 @@ fn containerfile_source_label_temp_dir_log_and_validation() {
 async fn pump_build_stream_sanitizes_and_writes_raw_log() {
     let log_dir = tempfile::tempdir().unwrap();
     let log_path = log_dir.path().join("stream.log");
-    let log = open_build_log(&log_path);
+    let log = open_build_log(&log_path).await;
     let (tx, mut rx) = mpsc::channel(256);
 
     let input = b"\x1b[32mStep 1\x1b[0m\n   \nStep 2\n";

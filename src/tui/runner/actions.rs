@@ -626,19 +626,31 @@ async fn run_pending_chat_action_inner(
             app.flushed_item_count = app.items.len();
 
             if sess_cfg.enabled {
-                let _ = store.attach_resume_meta(ResumeMetaParams {
-                    session_id: &loaded.id,
-                    agent: &app.agent_label,
-                    model: &app.current_model,
-                    mode: &app.current_mode,
-                    sandbox: loaded
-                        .last_sandbox
-                        .as_deref()
-                        .or(app.sandbox_name.as_deref())
-                        .unwrap_or(""),
-                    acp_session_id: &sess.session_id,
-                    git_branch: rt.repo.branch.as_deref().unwrap_or(""),
-                });
+                let sid = loaded.id.clone();
+                let agent = app.agent_label.clone();
+                let model = app.current_model.clone();
+                let mode = app.current_mode.clone();
+                let sandbox = loaded
+                    .last_sandbox
+                    .as_deref()
+                    .or(app.sandbox_name.as_deref())
+                    .unwrap_or("")
+                    .to_string();
+                let acp_sid = sess.session_id.clone();
+                let git_branch = rt.repo.branch.as_deref().unwrap_or("").to_string();
+                let _ = store
+                    .run_blocking(move |s| {
+                        s.attach_resume_meta(ResumeMetaParams {
+                            session_id: &sid,
+                            agent: &agent,
+                            model: &model,
+                            mode: &mode,
+                            sandbox: &sandbox,
+                            acp_session_id: &acp_sid,
+                            git_branch: &git_branch,
+                        })
+                    })
+                    .await;
                 *logger = SessionLogger::from_existing(store, loaded.id.clone()).ok();
             }
 
@@ -765,12 +777,21 @@ async fn run_pending_chat_action_inner(
                 let active_turns = app.active_replay_turns();
                 app.pending_replay_context = match handoff_from_agent {
                     Some(ref from_agent) => {
-                        let task_brief =
-                            store.get_memory(&rt.repo.root, "task-brief").ok().flatten();
-                        let key_memories = store
-                            .list_memories(Some(&rt.repo.root), "")
-                            .unwrap_or_default();
-                        let diff_stat = rt.repo.git_diff_stat();
+                        let repo_for_task = rt.repo.clone();
+                        let (task_brief, key_memories, diff_stat) = store
+                            .run_blocking(move |s| {
+                                let tb = s
+                                    .get_memory(&repo_for_task.root, "task-brief")
+                                    .ok()
+                                    .flatten();
+                                let km = s
+                                    .list_memories(Some(&repo_for_task.root), "")
+                                    .unwrap_or_default();
+                                let ds = repo_for_task.git_diff_stat();
+                                Ok((tb, km, ds))
+                            })
+                            .await
+                            .unwrap_or((None, Vec::new(), None));
                         let handoff_params = HandoffContextParams {
                             from_agent,
                             to_agent: &app.agent_label,
@@ -792,15 +813,26 @@ async fn run_pending_chat_action_inner(
 
             if sess_cfg.enabled {
                 if was_persisted && let Some(ref sid) = app.devacp_session_id {
-                    let _ = store.attach_resume_meta(ResumeMetaParams {
-                        session_id: sid,
-                        agent: &app.agent_label,
-                        model: &app.current_model,
-                        mode: &app.current_mode,
-                        sandbox: app.sandbox_name.as_deref().unwrap_or(""),
-                        acp_session_id: &sess.session_id,
-                        git_branch: rt.repo.branch.as_deref().unwrap_or(""),
-                    });
+                    let sid_c = sid.clone();
+                    let agent = app.agent_label.clone();
+                    let model = app.current_model.clone();
+                    let mode = app.current_mode.clone();
+                    let sandbox = app.sandbox_name.as_deref().unwrap_or("").to_string();
+                    let acp_sid = sess.session_id.clone();
+                    let git_branch = rt.repo.branch.as_deref().unwrap_or("").to_string();
+                    let _ = store
+                        .run_blocking(move |s| {
+                            s.attach_resume_meta(ResumeMetaParams {
+                                session_id: &sid_c,
+                                agent: &agent,
+                                model: &model,
+                                mode: &mode,
+                                sandbox: &sandbox,
+                                acp_session_id: &acp_sid,
+                                git_branch: &git_branch,
+                            })
+                        })
+                        .await;
                     *logger = SessionLogger::from_existing(store, sid.clone()).ok();
                 } else if let Some(sid) = app
                     .devacp_session_id
@@ -919,7 +951,11 @@ pub(crate) async fn open_existing_session(
     env: crate::tui::runner::RunnerEnv<'_>,
 ) {
     let (store, sess_cfg) = (env.store, env.sess_cfg);
-    let loaded = match store.load_session(session_id) {
+    let sid_owned = session_id.to_string();
+    let loaded = match store
+        .run_blocking(move |s| s.load_session(&sid_owned))
+        .await
+    {
         Ok(l) => l,
         Err(e) => {
             app.index.status_flash = Some(format!("Failed to load session: {e}"));
@@ -1086,8 +1122,8 @@ pub(crate) async fn rebuild_acp_session_for_context(
     // In windowed mode only a subset of items may be in memory; reload the
     // complete session from the store so `active_replay_turns()` sees everything.
     let mut loaded_last_sandbox: Option<String> = None;
-    if let Some(sid) = app.devacp_session_id.as_deref()
-        && let Ok(loaded) = store.load_session(sid)
+    if let Some(sid) = app.devacp_session_id.clone()
+        && let Ok(loaded) = store.run_blocking(move |s| s.load_session(&sid)).await
     {
         loaded_last_sandbox = loaded.last_sandbox;
         app.items = loaded.items;
@@ -1146,19 +1182,31 @@ pub(crate) async fn rebuild_acp_session_for_context(
     if sess_cfg.enabled
         && let Some(ref sid) = app.devacp_session_id
     {
-        let _ = store.attach_resume_meta(ResumeMetaParams {
-            session_id: sid,
-            agent: &app.agent_label,
-            model: &app.current_model,
-            mode: &app.current_mode,
-            sandbox: app
-                .sandbox_name
-                .as_deref()
-                .or(loaded_last_sandbox.as_deref())
-                .unwrap_or(""),
-            acp_session_id: &sess.session_id,
-            git_branch: rt.repo.branch.as_deref().unwrap_or(""),
-        });
+        let sid_c = sid.clone();
+        let agent = app.agent_label.clone();
+        let model = app.current_model.clone();
+        let mode = app.current_mode.clone();
+        let sandbox = app
+            .sandbox_name
+            .as_deref()
+            .or(loaded_last_sandbox.as_deref())
+            .unwrap_or("")
+            .to_string();
+        let acp_sid = sess.session_id.clone();
+        let git_branch = rt.repo.branch.as_deref().unwrap_or("").to_string();
+        let _ = store
+            .run_blocking(move |s| {
+                s.attach_resume_meta(ResumeMetaParams {
+                    session_id: &sid_c,
+                    agent: &agent,
+                    model: &model,
+                    mode: &mode,
+                    sandbox: &sandbox,
+                    acp_session_id: &acp_sid,
+                    git_branch: &git_branch,
+                })
+            })
+            .await;
     }
 
     app.pending_replay_context =
@@ -1520,6 +1568,17 @@ fn file_mtime_iso(path: &Path) -> Option<String> {
         .ok()?
         .as_secs();
     Some(format_unix_iso8601(secs))
+}
+
+/// Async wrapper offloading attachment file reading and base64 encoding off Tokio workers.
+pub(crate) async fn build_attachment_from_path_async(
+    repo: RepoContext,
+    raw_path: String,
+    caps: PromptCapabilities,
+) -> Result<PendingAttachment> {
+    tokio::task::spawn_blocking(move || build_attachment_from_path(&repo, &raw_path, &caps))
+        .await
+        .map_err(|e| anyhow!("Attachment task panicked: {e}"))?
 }
 
 /// Build a capability-checked `PendingAttachment` from a repository-contained file path.

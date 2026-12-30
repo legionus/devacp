@@ -445,17 +445,23 @@ impl RuntimeManager {
         let RuntimeState::Ready(rt) = &self.state else {
             return Err(RollbackError::Empty);
         };
-        let mut guard = rt.checkpoints.lock().await;
-        guard.rollback_latest(force)
+        let mut guard = Arc::clone(&rt.checkpoints).lock_owned().await;
+        tokio::task::spawn_blocking(move || guard.rollback_latest(force))
+            .await
+            .map_err(|e| RollbackError::Other(anyhow::anyhow!("Rollback task failed: {e}")))?
     }
 
     /// Synchronize cockpit status bar counters from the active runtime without
     /// spawning subprocesses in the hot draw path.
     pub(crate) async fn sync_cockpit_status(&self, app: &mut AppState) {
-        app.git_status_summary = app
-            .repo
-            .query_worktree_status()
-            .and_then(|s| s.format_compact());
+        let repo = app.repo.clone();
+        app.git_status_summary = tokio::task::spawn_blocking(move || {
+            repo.query_worktree_status()
+                .and_then(|s| s.format_compact())
+        })
+        .await
+        .ok()
+        .flatten();
         app.mcp_access = self.mcp_opts.access;
         app.refs_count = self.refs.len();
         app.ref_options = self

@@ -65,9 +65,9 @@ async fn bounded_stream_preserves_head_and_tail_and_tees_full_log() {
     assert!(raw.len() > 4096);
 
     let tmp = tempfile::NamedTempFile::new().unwrap();
-    let log_file = std::sync::Arc::new(std::sync::Mutex::new(tmp.reopen().unwrap()));
+    let log_file = open_async_log_append(tmp.path()).await;
 
-    let (bytes, truncated) = read_bounded_stream_to_log(&mut raw.as_bytes(), 512, Some(log_file))
+    let (bytes, truncated) = read_bounded_stream_to_log(&mut raw.as_bytes(), 512, log_file)
         .await
         .unwrap();
     assert!(truncated);
