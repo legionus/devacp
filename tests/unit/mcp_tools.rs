@@ -2701,3 +2701,52 @@ fn bounded_stream_tail_trims_blanks_and_scales_linearly() {
     assert_eq!(tail.first().map(String::as_str), Some(""));
     assert_eq!(tail.last().map(String::as_str), Some("end"));
 }
+
+#[test]
+fn batch_repo_read_symbol_prefilter_and_single_walk_overview() {
+    let (_dir, repo) = crate::test_support::init_git_repo_ctx(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"batch\"\nversion = \"0.1.0\"\n",
+        ),
+        (
+            "src/lib.rs",
+            "pub fn alpha() -> i32 {\n    1\n}\n\npub fn beta() -> i32 {\n    2\n}\n",
+        ),
+        ("src/other.rs", "pub fn unrelated() {}\n"),
+    ]);
+    let reg = ToolRegistry::new(repo);
+
+    // Batch repo_read requesting two symbols and a range from the same file.
+    let read_out = reg
+        .call_tool(
+            "repo_read",
+            json!({
+                "items": [
+                    { "path": "src/lib.rs", "symbol": "alpha" },
+                    { "path": "src/lib.rs", "symbol": "beta" },
+                    { "path": "src/lib.rs", "start_line": 1, "end_line": 3 }
+                ]
+            }),
+        )
+        .unwrap();
+    assert!(read_out.contains("symbol=alpha"));
+    assert!(read_out.contains("symbol=beta"));
+    assert!(read_out.contains("lines=1-3/7"));
+
+    // Symbol search pre-filter matches target symbol case-insensitively and skips unrelated file.
+    let sym_out = reg
+        .call_tool("repo_symbols", json!({ "path": ".", "query": "ALPHA" }))
+        .unwrap();
+    assert!(sym_out.contains("alpha"));
+    assert!(!sym_out.contains("unrelated"));
+
+    // Single-walk overview includes counts, manifests, and depth<=2 tree.
+    let overview = reg
+        .call_tool("repo_inspect", json!({ "op": "overview" }))
+        .unwrap();
+    assert!(overview.contains("files=3"));
+    assert!(overview.contains("manifests: Cargo.toml"));
+    assert!(overview.contains("src/"));
+    assert!(overview.contains("src/lib.rs"));
+}

@@ -274,3 +274,29 @@ class Engine {
     assert_eq!(partial.len(), 1);
     assert_eq!(partial[0].0, "outer::Engine::start");
 }
+
+#[test]
+fn python_signature_stops_at_header_colon_and_extracted_lookup_matches() {
+    let py = r#"
+def compute(
+    x: dict[str, int],
+    y: str = "a:b",
+) -> bool:
+    payload = {"inner": 1}
+    return len(payload) > 0
+"#;
+    let syms = extract_file_symbols(Path::new("calc.py"), py);
+    assert_eq!(syms.len(), 1);
+    assert_eq!(
+        syms[0].signature,
+        r#"def compute( x: dict[str, int], y: str = "a:b", ) -> bool"#
+    );
+
+    let exact = find_symbols_in_extracted(&syms, "compute");
+    assert_eq!(exact.len(), 1);
+    assert_eq!(exact[0].0, "compute");
+
+    let fuzzy = find_symbols_in_extracted(&syms, "COMP");
+    assert_eq!(fuzzy.len(), 1);
+    assert_eq!(fuzzy[0].1.name, "compute");
+}
