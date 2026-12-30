@@ -2044,3 +2044,229 @@ fn list_memories_filtered_treats_tag_and_body_as_literal_fields() {
     assert_eq!(exact.len(), 1);
     assert_eq!(exact[0].key, "note-a");
 }
+
+#[test]
+fn bounds_session_preview_and_memory_snippet_while_preserving_full_entry_content() {
+    let (_tmp, store) = open_temp_store();
+    let repo = Path::new("/tmp/preview-cap");
+    let long_text = "x".repeat(MAX_SUMMARY_PREVIEW_CHARS + 250);
+
+    let mut logger = SessionLogger::create_new(
+        &store,
+        &CreateSessionParams {
+            id: "1000-long".into(),
+            parent_session_id: None,
+            repo_root: repo.to_string_lossy().into_owned(),
+            repo_name: "preview-cap".into(),
+            git_branch: "main".into(),
+            agent: "opencode".into(),
+            model: "m".into(),
+            mode: "build".into(),
+            sandbox: String::new(),
+            acp_session_id: "acp-1".into(),
+            title: String::new(),
+            ts: 1000,
+        },
+    )
+    .unwrap();
+    logger
+        .append(&SessionRecord::UserMessage {
+            ts: 1001,
+            text: long_text.clone(),
+        })
+        .unwrap();
+
+    let sessions = store.list_sessions(Some(repo), "").unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        sessions[0].preview.chars().count(),
+        MAX_SUMMARY_PREVIEW_CHARS
+    );
+
+    store
+        .save_memory(&MemorySaveParams {
+            repo_root: repo.to_string_lossy().into_owned(),
+            repo_name: "preview-cap".into(),
+            key: "big-note".into(),
+            title: "Big".into(),
+            content: long_text.clone(),
+            source: MemorySource::Agent,
+            agent: "opencode".into(),
+            tags: vec![],
+            max_memories_per_repo: 10,
+            max_memory_bytes: 4096,
+        })
+        .unwrap();
+
+    let mems = store.list_memories(Some(repo), "").unwrap();
+    assert_eq!(mems.len(), 1);
+    assert_eq!(mems[0].snippet.chars().count(), MAX_SUMMARY_PREVIEW_CHARS);
+
+    let entry = store.get_memory(repo, "big-note").unwrap().unwrap();
+    assert_eq!(
+        entry.summary.snippet.chars().count(),
+        MAX_SUMMARY_PREVIEW_CHARS
+    );
+    assert_eq!(entry.content, long_text);
+}
+
+#[test]
+fn resolve_session_direct_sql_covers_latest_exact_prefix_missing_and_ambiguous() {
+    let (_tmp, store) = open_temp_store();
+    let repo = Path::new("/tmp/resolve-sql");
+
+    assert!(store.resolve_session(Some(repo), None).is_err());
+
+    let create = |id: &str, ts: u64| {
+        let mut l = SessionLogger::create_new(
+            &store,
+            &CreateSessionParams {
+                id: id.into(),
+                parent_session_id: None,
+                repo_root: repo.to_string_lossy().into_owned(),
+                repo_name: "resolve-sql".into(),
+                git_branch: "main".into(),
+                agent: "opencode".into(),
+                model: "m".into(),
+                mode: "build".into(),
+                sandbox: String::new(),
+                acp_session_id: String::new(),
+                title: id.into(),
+                ts,
+            },
+        )
+        .unwrap();
+        l.append(&SessionRecord::UserMessage {
+            ts,
+            text: format!("msg {id}"),
+        })
+        .unwrap();
+    };
+    create("1000-ab1111", 1000);
+    create("1000-ab2222", 1001);
+    create("2000-cd3333", 2000);
+
+    assert_eq!(
+        store.resolve_session(Some(repo), None).unwrap(),
+        "2000-cd3333"
+    );
+    assert_eq!(
+        store.resolve_session(Some(repo), Some("  ")).unwrap(),
+        "2000-cd3333"
+    );
+    assert_eq!(
+        store
+            .resolve_session(Some(repo), Some("1000-ab1111"))
+            .unwrap(),
+        "1000-ab1111"
+    );
+    assert_eq!(
+        store.resolve_session(Some(repo), Some("2000-cd")).unwrap(),
+        "2000-cd3333"
+    );
+    let missing = store
+        .resolve_session(Some(repo), Some("9999-zz"))
+        .unwrap_err();
+    assert!(missing.to_string().contains("No saved session matching"));
+
+    let ambig = store
+        .resolve_session(Some(repo), Some("1000-ab"))
+        .unwrap_err();
+    assert!(
+        ambig
+            .to_string()
+            .contains("Ambiguous session prefix '1000-ab' matches 2 sessions"),
+        "got: {ambig}"
+    );
+}
+
+#[test]
+fn read_session_turns_for_repo_slices_with_sql_offset_and_skips_excluded() {
+    let (_tmp, store) = open_temp_store();
+    let repo = Path::new("/tmp/slice-sql");
+    let mut logger = SessionLogger::create_new(
+        &store,
+        &CreateSessionParams {
+            id: "1000-slice".into(),
+            parent_session_id: None,
+            repo_root: repo.to_string_lossy().into_owned(),
+            repo_name: "slice-sql".into(),
+            git_branch: "main".into(),
+            agent: "opencode".into(),
+            model: "m".into(),
+            mode: "build".into(),
+            sandbox: String::new(),
+            acp_session_id: String::new(),
+            title: "Slice".into(),
+            ts: 1000,
+        },
+    )
+    .unwrap();
+    let mut seqs = Vec::new();
+    for i in 0..6 {
+        let rec = if i % 2 == 0 {
+            SessionRecord::UserMessage {
+                ts: 1000 + i,
+                text: format!("u{i}"),
+            }
+        } else {
+            SessionRecord::AssistantMessage {
+                ts: 1000 + i,
+                text: format!("a{i}"),
+            }
+        };
+        seqs.push(logger.append(&rec).unwrap().unwrap());
+    }
+    assert!(
+        store
+            .set_event_excluded("1000-slice", seqs[2], true)
+            .unwrap()
+    );
+
+    let slice = store
+        .read_session_turns_for_repo(repo, "1000-slice", 1, 2, 4096)
+        .unwrap();
+    assert_eq!(slice.total_turns, 5);
+    assert_eq!(slice.turns.len(), 2);
+    assert_eq!(slice.turns[0].0, 1);
+    assert_eq!(slice.turns[0].1.text, "a1");
+    assert_eq!(slice.turns[1].0, 2);
+    assert_eq!(slice.turns[1].1.text, "a3");
+}
+
+#[test]
+fn build_threaded_rows_handles_deep_fork_chain_iteratively() {
+    let depth = 500usize;
+    let mut sessions = Vec::with_capacity(depth);
+    for i in 0..depth {
+        sessions.push(SessionSummary {
+            id: format!("s-{i:04}"),
+            parent_session_id: (i > 0).then(|| format!("s-{:04}", i - 1)),
+            repo_root: "/tmp/deep".into(),
+            repo_name: "deep".into(),
+            git_branch: "main".into(),
+            agent: "opencode".into(),
+            model: "m".into(),
+            mode: "build".into(),
+            title: format!("t{i}"),
+            preview: String::new(),
+            created_ts: 1000 + i as u64,
+            updated_ts: 1000 + i as u64,
+            message_count: 1,
+            last_acp_session_id: String::new(),
+            agent_session_deleted: false,
+            tags: Vec::new(),
+        });
+    }
+    let rows = build_threaded_rows(sessions, SessionSort::Threads);
+    assert_eq!(rows.len(), depth);
+    assert_eq!(rows[0].summary.id, "s-0000");
+    assert_eq!(rows[0].depth, 0);
+    assert_eq!(rows[0].tree_prefix, "");
+    assert_eq!(rows[1].summary.id, "s-0001");
+    assert_eq!(rows[1].depth, 1);
+    assert_eq!(rows[1].tree_prefix, "└─> ");
+    assert_eq!(rows[depth - 1].summary.id, format!("s-{:04}", depth - 1));
+    assert_eq!(rows[depth - 1].depth, depth - 1);
+    assert!(rows[depth - 1].tree_prefix.ends_with("└─> "));
+}
