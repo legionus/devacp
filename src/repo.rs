@@ -598,6 +598,15 @@ impl RepoContext {
         self.run_git_inner(args, env, stdin_data, allow_hooks, MAX_GIT_STDOUT_BYTES)
     }
 
+    #[cfg(test)]
+    pub(crate) fn run_git_with_limit(
+        &self,
+        args: &[&str],
+        max_stdout_bytes: usize,
+    ) -> Result<String> {
+        self.run_git_inner(args, &[], None, false, max_stdout_bytes)
+    }
+
     fn run_git_inner(
         &self,
         args: &[&str],

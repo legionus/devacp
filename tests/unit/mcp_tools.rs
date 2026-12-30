@@ -2569,3 +2569,109 @@ fn format_sandbox_job_snapshot_preserves_persisted_counts_and_bounds_fallback() 
     assert!(formatted_fb.text.contains("[truncated:"));
     assert!(!formatted_fb.text.contains("fb-100 "));
 }
+
+#[test]
+fn repo_read_rev_rejects_tree_and_git_status_log_symbols_are_bounded() {
+    let dir = crate::test_support::init_git_repo(&[("sub/file.txt", "hello\n")]);
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let reg = ToolRegistry::new(repo);
+
+    // Reading a tree object (directory) at HEAD fails via cat-file -t check.
+    let err = reg
+        .call_tool(
+            "repo_read",
+            json!({ "items": [{ "path": "sub", "rev": "HEAD" }] }),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("not a file (blob)"), "got: {err}");
+
+    // Normal blob read at HEAD still works.
+    let ok = reg
+        .call_tool(
+            "repo_read",
+            json!({ "items": [{ "path": "sub/file.txt", "rev": "HEAD" }] }),
+        )
+        .unwrap();
+    assert!(ok.contains("hello"));
+
+    // repo_symbols caps lines and bytes.
+    let mut big_rs = String::new();
+    for i in 0..900 {
+        use std::fmt::Write as _;
+        let _ = writeln!(big_rs, "pub fn sym_{i}() {{}}");
+    }
+    std::fs::write(dir.path().join("big_syms.rs"), &big_rs).unwrap();
+    let formatted = reg
+        .call_tool("repo_symbols", json!({ "path": "big_syms.rs" }))
+        .unwrap();
+    assert!(formatted.contains("[truncated:"));
+    assert!(formatted.len() <= MAX_TOOL_OUTPUT_BYTES + 256);
+
+    // git_status caps huge staged/unstaged lists.
+    for i in 0..250 {
+        let name = format!("staged_{i:03}.txt");
+        std::fs::write(dir.path().join(&name), "x\n").unwrap();
+    }
+    let _ = Command::new("git")
+        .args(["add", "."])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    for i in 0..250 {
+        let name = format!("staged_{i:03}.txt");
+        std::fs::write(dir.path().join(&name), "y\n").unwrap();
+    }
+    let status_out = reg
+        .call_tool("repo_git", json!({ "op": "status" }))
+        .unwrap();
+    assert!(status_out.contains("[truncated:"));
+    assert!(status_out.lines().count() <= 405);
+
+    // git_log caps large commit output.
+    let _ = Command::new("git")
+        .args(["add", "."])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    let _ = Command::new("git")
+        .args([
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@e",
+            "commit",
+            "-m",
+            "many",
+        ])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    for i in 0..10 {
+        std::fs::write(dir.path().join(format!("c_{i}.txt")), "z\n").unwrap();
+        let _ = Command::new("git")
+            .args(["add", "."])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        let _ = Command::new("git")
+            .args([
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@e",
+                "commit",
+                "-m",
+                &format!("c {i}"),
+            ])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+    }
+    let log_out = reg
+        .call_tool(
+            "repo_git",
+            json!({ "op": "log", "limit": 20, "stat": true }),
+        )
+        .unwrap();
+    assert!(log_out.len() <= MAX_TOOL_OUTPUT_BYTES + 256);
+}

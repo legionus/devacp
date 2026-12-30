@@ -284,3 +284,42 @@ fn probe_git_error_reports_none_for_git_repo_and_some_for_non_git_dir() {
     let err = probe_git_error(plain_dir.path()).expect("expected git error for non-git dir");
     assert!(!err.is_empty());
 }
+
+#[test]
+fn run_git_with_limit_rejects_oversized_stdout_and_drains_stderr() {
+    let dir = init_temp_git_repo();
+    let big = "line of content for git output limit\n".repeat(200);
+    std::fs::write(dir.path().join("big.txt"), &big).unwrap();
+    Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args(["add", "big.txt"])
+        .output()
+        .unwrap();
+    Command::new("git")
+        .arg("-C")
+        .arg(dir.path())
+        .args([
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@e",
+            "commit",
+            "-m",
+            "add big",
+        ])
+        .output()
+        .unwrap();
+
+    let ctx = RepoContext::discover(Some(dir.path())).unwrap();
+    let err = ctx
+        .run_git_with_limit(&["show", "HEAD:big.txt"], 1024)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("exceeded maximum capture limit"),
+        "got: {err:#}"
+    );
+
+    let noisy = read_bounded_and_drain(std::io::Cursor::new(vec![b'e'; 5000]), 128);
+    assert_eq!(noisy.len(), 128);
+}
