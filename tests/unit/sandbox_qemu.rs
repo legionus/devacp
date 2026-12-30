@@ -852,3 +852,242 @@ fn read_console_tail_seeks_to_last_max_bytes() {
     std::fs::write(&short, "  hi  \n").unwrap();
     assert_eq!(read_console_tail(&short, 64), "hi");
 }
+
+#[test]
+fn collect_qemu_mounts_applies_protect_git_modes_and_rejects_symlinks() {
+    let dir = crate::test_support::init_git_repo(&[("src/lib.rs", "pub fn x() {}\n")]);
+    let repo = RepoContext::discover(Some(dir.path())).unwrap();
+    let refs = RefRepoRegistry::default();
+
+    // Default (Ro) with rw mount exports work-git RO right after work.
+    let ro_cfg = SandboxConfig {
+        driver: crate::sandbox::SandboxDriverKind::Qemu,
+        image: Some("/tmp/vm.qcow2".into()),
+        mount: SandboxMountMode::Rw,
+        ..Default::default()
+    };
+    let ro_plan = collect_qemu_mounts(&ro_cfg, &repo, &refs, None).unwrap();
+    assert_eq!(ro_plan.git_overlay, Some(QemuGitOverlay::RoShare));
+    assert_eq!(ro_plan.mounts.len(), 2);
+    assert_eq!(ro_plan.mounts[0].tag, "work");
+    assert_eq!(ro_plan.mounts[1].tag, "work-git");
+    assert_eq!(ro_plan.mounts[1].guest_path, "/work/.git");
+    assert!(ro_plan.mounts[1].read_only);
+    assert_eq!(ro_plan.mounts[1].host_path, repo.root.join(".git"));
+
+    // Ro with ro mount skips redundant overlay.
+    let ro_on_ro_cfg = SandboxConfig {
+        mount: SandboxMountMode::Ro,
+        ..ro_cfg.clone()
+    };
+    let ro_on_ro_plan = collect_qemu_mounts(&ro_on_ro_cfg, &repo, &refs, None).unwrap();
+    assert_eq!(ro_on_ro_plan.git_overlay, None);
+    assert_eq!(ro_on_ro_plan.mounts.len(), 1);
+
+    // Mask applies on both rw and ro mounts without exporting work-git.
+    for mount_mode in [SandboxMountMode::Rw, SandboxMountMode::Ro] {
+        let mask_cfg = SandboxConfig {
+            mount: mount_mode,
+            protect_git: Some(SandboxGitProtection::Mask),
+            ..ro_cfg.clone()
+        };
+        let mask_plan = collect_qemu_mounts(&mask_cfg, &repo, &refs, None).unwrap();
+        assert_eq!(mask_plan.git_overlay, Some(QemuGitOverlay::MaskDir));
+        assert_eq!(mask_plan.mounts.len(), 1);
+    }
+
+    // Off leaves .git unprotected.
+    let off_cfg = SandboxConfig {
+        protect_git: Some(SandboxGitProtection::Off),
+        ..ro_cfg.clone()
+    };
+    let off_plan = collect_qemu_mounts(&off_cfg, &repo, &refs, None).unwrap();
+    assert_eq!(off_plan.git_overlay, None);
+    assert_eq!(off_plan.mounts.len(), 1);
+
+    // Linked worktree (.git file): Linux uses RoFile/MaskFile, FreeBSD rejects.
+    let wt_parent = tempfile::tempdir().unwrap();
+    let wt_path = wt_parent.path().join("wt-qemu");
+    crate::test_support::run_git(
+        dir.path(),
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "feat/qemu-protect-git",
+            "--",
+            wt_path.to_str().unwrap(),
+        ],
+    );
+    let wt_repo = RepoContext::discover(Some(&wt_path)).unwrap();
+    assert!(wt_repo.is_worktree);
+
+    let wt_ro = collect_qemu_mounts(&ro_cfg, &wt_repo, &refs, None).unwrap();
+    assert_eq!(wt_ro.git_overlay, Some(QemuGitOverlay::RoFile));
+    assert_eq!(wt_ro.mounts.len(), 1);
+
+    let wt_mask_cfg = SandboxConfig {
+        protect_git: Some(SandboxGitProtection::Mask),
+        ..ro_cfg.clone()
+    };
+    let wt_mask = collect_qemu_mounts(&wt_mask_cfg, &wt_repo, &refs, None).unwrap();
+    assert_eq!(wt_mask.git_overlay, Some(QemuGitOverlay::MaskFile));
+    assert_eq!(wt_mask.mounts.len(), 1);
+
+    for mode in [SandboxGitProtection::Ro, SandboxGitProtection::Mask] {
+        let bsd_wt_cfg = SandboxConfig {
+            os: Some("freebsd".into()),
+            protect_git: Some(mode),
+            ..ro_cfg.clone()
+        };
+        let err = collect_qemu_mounts(&bsd_wt_cfg, &wt_repo, &refs, None).unwrap_err();
+        assert!(
+            err.to_string().contains("FreeBSD QEMU sandboxes"),
+            "unexpected FreeBSD worktree error: {err}"
+        );
+    }
+
+    // Symlinked .git is rejected.
+    #[cfg(unix)]
+    {
+        let sym_dir = tempfile::tempdir().unwrap();
+        let real_git = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(real_git.path(), sym_dir.path().join(".git")).unwrap();
+        let sym_repo = RepoContext {
+            root: sym_dir.path().to_path_buf(),
+            display_root: None,
+            is_git: true,
+            branch: None,
+            head_short: None,
+            is_worktree: false,
+            common_root: None,
+        };
+        let err = collect_qemu_mounts(&ro_cfg, &sym_repo, &refs, None).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Refusing to mount symlinked '.git'"),
+            "unexpected symlink error: {err}"
+        );
+    }
+}
+
+#[test]
+fn render_cloud_init_and_probe_cover_git_overlays() {
+    let keys = CloudInitSshKeys {
+        client_pubkey: "ssh-ed25519 AAAA client",
+        root_pubkey: "ssh-ed25519 CCCC root",
+        host_privkey_pem: "key-line",
+        host_pubkey: "ssh-ed25519 BBBB host",
+    };
+    let work_and_git = vec![
+        QemuHostMount {
+            tag: "work".into(),
+            host_path: PathBuf::from("/src/app"),
+            guest_path: "/work".into(),
+            read_only: false,
+        },
+        QemuHostMount {
+            tag: "work-git".into(),
+            host_path: PathBuf::from("/src/app/.git"),
+            guest_path: "/work/.git".into(),
+            read_only: true,
+        },
+    ];
+    let work_only = &work_and_git[..1];
+
+    let linux_ro_share = render_cloud_init_user_data(&CloudInitSpec {
+        guest_os: QemuGuestOs::Linux,
+        share_backend: QemuShareBackend::VirtioFs,
+        ssh_user: "devacp",
+        keys: &keys,
+        mounts: &work_and_git,
+        git_overlay: Some(QemuGitOverlay::RoShare),
+    });
+    assert!(linux_ro_share.contains("[ 'work-git', '/work/.git', 'virtiofs', 'ro', '0', '0' ]"));
+    assert!(!linux_ro_share.contains("[ mkdir, -p, '/work/.git' ]"));
+
+    let linux_9p_ro_share = render_cloud_init_user_data(&CloudInitSpec {
+        guest_os: QemuGuestOs::Linux,
+        share_backend: QemuShareBackend::Plan9,
+        ssh_user: "devacp",
+        keys: &keys,
+        mounts: &work_and_git,
+        git_overlay: Some(QemuGitOverlay::RoShare),
+    });
+    assert!(linux_9p_ro_share.contains(
+        "[ 'work-git', '/work/.git', '9p', 'trans=virtio,version=9p2000.L,ro', '0', '0' ]"
+    ));
+
+    let linux_mask_dir = render_cloud_init_user_data(&CloudInitSpec {
+        guest_os: QemuGuestOs::Linux,
+        share_backend: QemuShareBackend::VirtioFs,
+        ssh_user: "devacp",
+        keys: &keys,
+        mounts: work_only,
+        git_overlay: Some(QemuGitOverlay::MaskDir),
+    });
+    assert!(linux_mask_dir.contains(
+        "[ 'tmpfs', '/work/.git', 'tmpfs', 'ro,noexec,nosuid,size=1m,mode=0555', '0', '0' ]"
+    ));
+
+    let linux_ro_file = render_cloud_init_user_data(&CloudInitSpec {
+        guest_os: QemuGuestOs::Linux,
+        share_backend: QemuShareBackend::VirtioFs,
+        ssh_user: "devacp",
+        keys: &keys,
+        mounts: work_only,
+        git_overlay: Some(QemuGitOverlay::RoFile),
+    });
+    assert!(
+        linux_ro_file
+            .contains("mount --bind /work/.git /work/.git && mount -o remount,bind,ro /work/.git")
+    );
+
+    let linux_mask_file = render_cloud_init_user_data(&CloudInitSpec {
+        guest_os: QemuGuestOs::Linux,
+        share_backend: QemuShareBackend::VirtioFs,
+        ssh_user: "devacp",
+        keys: &keys,
+        mounts: work_only,
+        git_overlay: Some(QemuGitOverlay::MaskFile),
+    });
+    assert!(
+        linux_mask_file
+            .contains("mount --bind /dev/null /work/.git && mount -o remount,bind,ro /work/.git")
+    );
+
+    let bsd_ro_share = render_cloud_init_user_data(&CloudInitSpec {
+        guest_os: QemuGuestOs::FreeBsd,
+        share_backend: QemuShareBackend::Plan9,
+        ssh_user: "devacp",
+        keys: &keys,
+        mounts: &work_and_git,
+        git_overlay: Some(QemuGitOverlay::RoShare),
+    });
+    assert!(bsd_ro_share.contains("mount -t p9fs -o ro ''work-git'' ''/work/.git''"));
+    assert!(!bsd_ro_share.contains("mkdir -p ''/work/.git''"));
+
+    let bsd_mask_dir = render_cloud_init_user_data(&CloudInitSpec {
+        guest_os: QemuGuestOs::FreeBsd,
+        share_backend: QemuShareBackend::Plan9,
+        ssh_user: "devacp",
+        keys: &keys,
+        mounts: work_only,
+        git_overlay: Some(QemuGitOverlay::MaskDir),
+    });
+    assert!(bsd_mask_dir.contains("kldload tmpfs || true"));
+    assert!(
+        bsd_mask_dir
+            .contains("mount -t tmpfs -o ro,noexec,nosuid,size=1m,mode=0555 tmpfs ''/work/.git''")
+    );
+
+    let linux_probe = git_overlay_probe_argv(QemuGuestOs::Linux);
+    assert_eq!(&linux_probe[..2], ["sh", "-c"]);
+    assert!(
+        linux_probe[2].contains("/proc/self/mountinfo") && linux_probe[2].contains("/work/.git")
+    );
+
+    let bsd_probe = git_overlay_probe_argv(QemuGuestOs::FreeBsd);
+    assert_eq!(&bsd_probe[..2], ["sh", "-c"]);
+    assert!(bsd_probe[2].contains("read-only") && bsd_probe[2].contains("/work/\\.git"));
+}
