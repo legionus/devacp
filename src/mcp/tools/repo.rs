@@ -5,7 +5,7 @@
 use super::*;
 use crate::mcp::constant_re;
 use crate::mcp::symbols::{
-    SymbolInfo, extract_file_symbols, find_symbols_in_file, is_supported_symbol_file,
+    SymbolInfo, extract_file_symbols, find_symbols_in_extracted, is_supported_symbol_file,
 };
 use crate::tool_display::{
     DisplayTone, MAX_DISPLAY_ROWS, ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
@@ -267,12 +267,29 @@ impl ToolRegistry {
         .into_iter()
         .collect();
 
+        let mut tree_lines: Vec<String> = Vec::new();
+        let mut tree_truncated = false;
+        const OVERVIEW_TREE_LIMIT: usize = 80;
+
         for entry in WalkBuilder::new(&repo.root)
             .hidden(false)
+            .sort_by_file_name(|a, b| a.cmp(b))
             .filter_entry(|e| !crate::repo::is_forbidden_component(e.file_name()))
             .build()
             .flatten()
         {
+            if entry.depth() > 0 && entry.depth() <= 2 {
+                if tree_lines.len() >= OVERVIEW_TREE_LIMIT {
+                    tree_truncated = true;
+                } else {
+                    let rel = repo.relative_display(entry.path());
+                    if entry.file_type().is_some_and(|ft| ft.is_dir()) {
+                        tree_lines.push(format!("{rel}/"));
+                    } else {
+                        tree_lines.push(rel);
+                    }
+                }
+            }
             if !entry.file_type().is_some_and(|ft| ft.is_file()) {
                 continue;
             }
@@ -346,8 +363,19 @@ impl ToolRegistry {
         }
 
         let _ = writeln!(out, "\n{}", format_section_header("tree (depth<=2)"));
-        let tree = build_tree(repo, &repo.root, 2, None, 80)?;
-        out.push_str(&tree);
+        if tree_lines.is_empty() {
+            let _ = writeln!(out, "{EMPTY_OUTPUT}");
+        } else {
+            out.push_str(&tree_lines.join("\n"));
+            out.push('\n');
+            if tree_truncated {
+                let footer = format_truncation_footer(&[
+                    ("shown", OVERVIEW_TREE_LIMIT.to_string()),
+                    ("reason", "entries".to_string()),
+                ]);
+                let _ = writeln!(out, "{footer}");
+            }
+        }
         Ok(out)
     }
 
@@ -737,8 +765,12 @@ impl ToolRegistry {
             walker.overrides(built);
         }
 
+        const MAX_SYMBOL_SCAN_FILES: usize = 500;
+        const MAX_SYMBOL_SCAN_BYTES: usize = 16 * 1024 * 1024;
         let mut results: Vec<(String, Vec<SymbolInfo>)> = Vec::new();
-        let mut truncated = false;
+        let mut truncated: Option<(usize, &'static str)> = None;
+        let mut scanned_files = 0usize;
+        let mut scanned_bytes = 0usize;
 
         for entry in walker.build().flatten() {
             if !entry.file_type().is_some_and(|ft| ft.is_file()) {
@@ -747,9 +779,20 @@ impl ToolRegistry {
             if !is_supported_symbol_file(entry.path()) {
                 continue;
             }
+            if scanned_files >= MAX_SYMBOL_SCAN_FILES || scanned_bytes >= MAX_SYMBOL_SCAN_BYTES {
+                truncated = Some((results.len(), "scan_limit"));
+                break;
+            }
             let Ok(content) = read_bounded_file(repo, entry.path()) else {
                 continue;
             };
+            scanned_files += 1;
+            scanned_bytes = scanned_bytes.saturating_add(content.len());
+            if let Some(q) = query_lower.as_deref()
+                && !contains_case_insensitive(&content, q)
+            {
+                continue;
+            }
             let syms = extract_file_symbols(entry.path(), &content);
             if syms.is_empty() {
                 continue;
@@ -758,7 +801,7 @@ impl ToolRegistry {
                 continue;
             }
             if results.len() >= max_files {
-                truncated = true;
+                truncated = Some((max_files, "files"));
                 break;
             }
             results.push((repo.relative_display(entry.path()), syms));
@@ -766,7 +809,7 @@ impl ToolRegistry {
 
         Ok(ToolExecOutput::text_only(
             "symbols",
-            format_symbols_output(&results, filter, max_depth, truncated.then_some(max_files)),
+            format_symbols_output(&results, filter, max_depth, truncated),
         ))
     }
 
@@ -790,6 +833,7 @@ impl ToolRegistry {
         let mut lines_emitted = 0usize;
         let mut truncated = false;
         let mut single_badge: Option<String> = None;
+        let mut batch_cache: Option<BatchReadCache> = (!single).then(HashMap::new);
 
         for item in &args.items {
             // Security checks (invalid ref repo, path traversal, .git/) always abort the call.
@@ -841,6 +885,7 @@ impl ToolRegistry {
                     explicit_continuation_hint: single,
                     multi_header: !single,
                 },
+                batch_cache.as_mut(),
             );
             match res {
                 Ok(section) => {
@@ -1101,7 +1146,11 @@ fn grep_file_hits(
         .binary_detection(BinaryDetection::quit(b'\x00'))
         .build();
 
+    const MAX_GREP_SCAN_FILES: usize = 1_000;
+    const MAX_GREP_SCAN_BYTES: usize = 32 * 1024 * 1024;
     let mut counts: Vec<(String, usize)> = Vec::new();
+    let mut scanned_files = 0usize;
+    let mut scanned_bytes = 0usize;
     for entry in WalkBuilder::new(&repo.root)
         .hidden(false)
         .filter_entry(|e| !crate::repo::is_forbidden_component(e.file_name()))
@@ -1111,6 +1160,9 @@ fn grep_file_hits(
         if !entry.file_type().is_some_and(|ft| ft.is_file()) {
             continue;
         }
+        if scanned_files >= MAX_GREP_SCAN_FILES || scanned_bytes >= MAX_GREP_SCAN_BYTES {
+            break;
+        }
         let rel = repo.relative_display(entry.path());
         if rel == exclude_rel {
             continue;
@@ -1118,6 +1170,14 @@ fn grep_file_hits(
         let Ok(file) = repo.open_public_file(entry.path(), None) else {
             continue;
         };
+        let Ok(meta) = file.metadata() else {
+            continue;
+        };
+        if meta.len() > MAX_READ_FILE_BYTES {
+            continue;
+        }
+        scanned_files += 1;
+        scanned_bytes = scanned_bytes.saturating_add(meta.len() as usize);
         let mut sink = CountSink(0);
         if searcher.search_reader(&matcher, file, &mut sink).is_ok() && sink.0 > 0 {
             counts.push((rel, sink.0));
@@ -1350,11 +1410,25 @@ fn symbols_match_filter(syms: &[SymbolInfo], filter: SymbolFilter<'_>) -> bool {
         .any(|s| filter.matches(s) || symbols_match_filter(&s.children, filter))
 }
 
+fn contains_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if needle_lower.is_ascii() {
+        let needle_bytes = needle_lower.as_bytes();
+        return haystack
+            .as_bytes()
+            .windows(needle_bytes.len())
+            .any(|w| w.eq_ignore_ascii_case(needle_bytes));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 fn format_symbols_output(
     files: &[(String, Vec<SymbolInfo>)],
     filter: SymbolFilter<'_>,
     max_depth: usize,
-    truncated_at: Option<usize>,
+    truncated_at: Option<(usize, &'static str)>,
 ) -> String {
     if files.is_empty() || files.iter().all(|(_, syms)| syms.is_empty()) {
         return EMPTY_OUTPUT.to_string();
@@ -1371,10 +1445,10 @@ fn format_symbols_output(
     if out.is_empty() {
         return EMPTY_OUTPUT.to_string();
     }
-    if let Some(limit) = truncated_at {
+    if let Some((limit, reason)) = truncated_at {
         let footer = format_truncation_footer(&[
             ("shown", limit.to_string()),
-            ("reason", "files".to_string()),
+            ("reason", reason.to_string()),
         ]);
         let _ = writeln!(out, "{footer}");
     }
@@ -1446,14 +1520,21 @@ impl ReadSectionResult {
     }
 }
 
-fn read_context_section(
+struct BatchReadCacheEntry {
+    content: String,
+    symbols: Option<Vec<SymbolInfo>>,
+}
+
+type BatchReadCache = HashMap<(PathBuf, Option<String>), BatchReadCacheEntry>;
+
+fn load_read_content(
     repo: &RepoContext,
     target: &Path,
     rel_path: &str,
     display_label: &str,
-    params: &ReadSectionParams<'_>,
-) -> Result<ReadSectionResult, ToolError> {
-    let content = if let Some(rev) = params.rev {
+    rev: Option<&str>,
+) -> Result<String, ToolError> {
+    if let Some(rev) = rev {
         RepoContext::validate_git_rev(rev).map_err(|e| ToolError::InvalidArgs(e.to_string()))?;
         if rev.contains(':') {
             return Err(ToolError::InvalidArgs(
@@ -1489,11 +1570,41 @@ fn read_context_section(
                 raw.len()
             )));
         }
-        raw
+        Ok(raw)
     } else {
-        read_bounded_file(repo, target)?
+        read_bounded_file(repo, target)
+    }
+}
+
+fn read_context_section(
+    repo: &RepoContext,
+    target: &Path,
+    rel_path: &str,
+    display_label: &str,
+    params: &ReadSectionParams<'_>,
+    cache: Option<&mut BatchReadCache>,
+) -> Result<ReadSectionResult, ToolError> {
+    let mut local_entry: Option<BatchReadCacheEntry> = None;
+    let entry: &mut BatchReadCacheEntry = if let Some(map) = cache {
+        let key = (target.to_path_buf(), params.rev.map(str::to_string));
+        match map.entry(key) {
+            std::collections::hash_map::Entry::Occupied(occ) => occ.into_mut(),
+            std::collections::hash_map::Entry::Vacant(vac) => {
+                let content = load_read_content(repo, target, rel_path, display_label, params.rev)?;
+                vac.insert(BatchReadCacheEntry {
+                    content,
+                    symbols: None,
+                })
+            }
+        }
+    } else {
+        let content = load_read_content(repo, target, rel_path, display_label, params.rev)?;
+        local_entry.insert(BatchReadCacheEntry {
+            content,
+            symbols: None,
+        })
     };
-    let lines: Vec<&str> = content.lines().collect();
+    let lines: Vec<&str> = entry.content.lines().collect();
     let total_lines = lines.len();
     if total_lines == 0 {
         let hdr = format!("path={display_label} | lines=0 (empty)");
@@ -1517,7 +1628,10 @@ fn read_context_section(
     let ctx = params.context_lines;
     let (start_1, end_1, note) =
         if let Some(sym_name) = params.symbol.map(str::trim).filter(|s| !s.is_empty()) {
-            let matches = find_symbols_in_file(target, &content, sym_name);
+            let syms = entry
+                .symbols
+                .get_or_insert_with(|| extract_file_symbols(target, &entry.content));
+            let matches = find_symbols_in_extracted(syms, sym_name);
             let Some((_, sym)) = matches.first() else {
                 return Err(ToolError::Execution(format!(
                     "Symbol '{sym_name}' not found in {display_label}"
