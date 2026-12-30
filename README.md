@@ -5,45 +5,40 @@ coding agents, pairing isolated agent runtimes with an embedded git-aware **MCP*
 server and reproducible build sandboxes.
 
 ```text
-  ┌────────────────────────────────────────────────────────┐
-  │  devacp (foreground TUI, SQLite history, checkpoints)  │
-  └─┬──────────────────────────────────────────────────────┘
-    │ ACP
-    ├──►┌───────────────────────────┐
-    │   │  Isolated Agent Runtime   │
-    │   │  (host/podman/ssh/ollama) │
-    │   │  • No source tree mount   │
-    │   │  • No host keys           │
-    │   │  • Repo via MCP only      │
-    │   └───────────────────────────┘
+  ┌────────────────────────────────────────────────────────────┐
+  │ devacp (host TUI cockpit — approvals, checkpoints, SQLite) │
+  └─┬────────────┬──────────────────────────┬──────────────────┘
+    │            │ ACP (stdio)              │ NDJSON stdio
+    │            │ MCP (HTTP + token)       │ (fail-closed)
+    │            ▼                          ▼
+    │          ┌──────────────────────────┐ ┌──────────────────┐
+    │          │ Isolated Agent           │ │ MCP Workers      │
+    │          │ (podman / ssh / ollama)  │ │ (Podman)         │
+    │          │ • Auth dirs only         │ │ • RO: repo_*,    │
+    │          │ • No source tree mount   │ │   skill          │
+    │          │                          │ │ • RW: repo_edit  │
+    │          │                          │ │ • net=none       │
+    │          └──────────────────────────┘ └──────────────────┘
     │
-    │ NDJSON stdio (mcp_isolate, optional)
-    ├──►┌───────────────────────────┐
-    │   │  Isolated MCP worker      │
-    │   │  (mcp_isolate = auto)     │
-    │   │  • Read-only repo tools   │
-    │   │  • network=none, RO FS    │
-    │   │  • cap-std fallback       │
-    │   └───────────────────────────┘
-    │
-    │ podman / qemu / ssh / local
-    └──►┌───────────────────────────┐
-        │  Build Sandbox            │
-        │  (repo + optional refs    │
-        │   and skills mounted)     │
-        │  • Network off by default │
-        │  • No agent auth tokens   │
-        └───────────────────────────┘
+    │ podman / qemu / ssh (edit mode)
+    ▼
+  ┌────────────────────────────────────────────────────────────┐
+  │ Build Sandbox                                              │
+  │ • Clean toolchain, /work + optional /refs:ro & /skills:ro  │
+  │ • network=none by default, no agent auth tokens            │
+  └────────────────────────────────────────────────────────────┘
 ```
+
+See [docs/architecture.md](docs/architecture.md) for the full isolation model, privilege matrix, and request flows.
 
 ## Features
 
-- **Zero-config startup & agent runtimes:** Launch without a pre-existing config; inspect built-in ACP recipes, build isolated Podman agent images on demand, or run agents locally, over SSH, or via native Ollama.
+- **Zero-config startup & agent runtimes:** Launch without a pre-existing config; inspect built-in ACP recipes, build isolated Podman agent images on demand, or run agents over SSH or via native Ollama.
 - **Repo-first TUI cockpit:** Opening `devacp` inside a git repository jumps straight into that workspace, backed by persistent SQLite history, full-text search, and repo-scoped memory notes.
-- **Reproducible build sandboxes:** Run build and test commands inside isolated Podman containers, Linux/FreeBSD cross-arch QEMU VMs, SSH hosts, or locally, with per-worktree build directory isolation and live status tracking.
+- **Reproducible build sandboxes:** Run build and test commands inside isolated Podman containers, Linux/FreeBSD cross-arch QEMU VMs, or SSH hosts, with per-worktree build directory isolation and live status tracking.
 - **Read-only reference trees & curated skills:** Attach secondary repositories (e.g. kernel headers) strictly read-only and expose reusable skill directories to both the agent and sandboxes.
 - **Controlled edits & git checkpoints:** Default mode is read-only inspection; edit mode unlocks approval-gated changes with automatic working-tree checkpoints and conflict-aware rollback.
-- **Isolated read-only MCP worker:** With `mcp_isolate = "auto"` (default), unattended read-only tools (`repo_*`, `skill`) execute inside a hardened `--network=none --read-only --cap-drop=ALL` Podman container when available, falling back to in-process `cap-std` containment; mutating tools always stay in-process behind per-action approval.
+- **Mandatory isolated MCP workers (Podman):** Unattended read-only tools (`repo_*`, `skill`) always run fail-closed inside a hardened `--network=none --read-only --read-only-tmpfs=false --cap-drop=ALL` Podman container. In `edit` mode, `repo_edit` runs in a separate hardened Podman edit worker with `/work/.git` masked and no `/tmp`, while approvals, git checkpoints, `git_commit`, and sandbox execution stay behind per-action TUI gates.
 - **Mid-task agent switching:** Switch coding agents without tearing down active sandboxes, checkpoints, reference trees, or session history, carrying over a compact handoff summary.
 - **Untrusted-agent threat model:** Path and symlink containment, `.git/` isolation, argument-injection defense, terminal escape/BiDi sanitization, bounded I/O, no auto-approved permissions, and `#![forbid(unsafe_code)]`.
 
@@ -52,7 +47,8 @@ server and reproducible build sandboxes.
 | Category | Requirement |
 | --- | --- |
 | Build | Rust 1.96+ (MSRV) |
-| Optional runtimes | Podman (agent/sandbox containers), QEMU + `virtiofsd` (Linux/FreeBSD VMs), OpenSSH (remote hosts & VM access) |
+| Required runtime | Podman (mandatory isolated MCP read-only and edit workers; default agent & sandbox runtime) |
+| Optional runtimes | QEMU + `virtiofsd` (Linux/FreeBSD VMs), OpenSSH (remote hosts & VM access), Ollama (local provider binary) |
 | System SQLite | `libsqlite3-dev` only when building with `--no-default-features` (bundled by default) |
 
 ## Quick Start
