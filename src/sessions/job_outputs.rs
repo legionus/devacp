@@ -3,7 +3,9 @@
 //! Persistent UUID-keyed sandbox job output storage and bounded slicing.
 
 use super::SessionStore;
-use super::schema::{SandboxJobOutputRecord, validate_output_id, validate_session_id};
+use super::schema::{
+    SandboxJobOutputRecord, delete_session_fts_for_session, validate_output_id, validate_session_id,
+};
 use crate::sandbox::inspect::{ensure_private_dir, set_file_mode_0600};
 use crate::sanitize::sanitize_terminal_text;
 use crate::util::truncate_utf8_bytes;
@@ -573,10 +575,7 @@ impl SessionStore {
                 .lock()
                 .map_err(|_| anyhow!("Session DB lock poisoned"))?;
             let tx = conn.transaction()?;
-            tx.execute(
-                "DELETE FROM session_fts WHERE session_id = ?1",
-                params![session_id],
-            )?;
+            delete_session_fts_for_session(&tx, session_id)?;
             let affected = tx.execute("DELETE FROM sessions WHERE id = ?1", params![session_id])?;
             let mut orphans = Vec::new();
             if affected > 0 {

@@ -26,9 +26,9 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params, params_from_iter};
 use schema::{
     MAX_LIST_RESULTS, MAX_SESSION_EVENTS, MAX_SUMMARY_PREVIEW_CHARS, MAX_TAGS_PER_ITEM,
-    SESSION_SUMMARY_SELECT, build_fts_query, ensure_parent_dir, escape_like, init_schema,
-    parse_filter_query, query_session_tags, recompute_session_aggregates, restrict_db_permissions,
-    row_to_session_summary,
+    SESSION_SUMMARY_SELECT, attach_session_tags, build_fts_query, ensure_parent_dir, escape_like,
+    init_schema, insert_session_fts_row, parse_filter_query, query_session_tags,
+    recompute_session_aggregates, restrict_db_permissions, row_to_session_summary,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -240,10 +240,7 @@ impl SessionStore {
         )?;
 
         if !clean_title.is_empty() {
-            tx.execute(
-                "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
-                params![p.id, clean_title],
-            )?;
+            insert_session_fts_row(&tx, &p.id, &clean_title, true)?;
         }
 
         tx.commit()?;
@@ -379,10 +376,7 @@ impl SessionStore {
                     params![session_id, ts, preview],
                 )?;
                 if !text.trim().is_empty() {
-                    tx.execute(
-                        "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
-                        params![session_id, text],
-                    )?;
+                    insert_session_fts_row(&tx, session_id, text, false)?;
                 }
             }
             SessionRecord::AssistantMessage { text, .. } => {
@@ -394,10 +388,7 @@ impl SessionStore {
                     params![session_id, ts],
                 )?;
                 if !text.trim().is_empty() {
-                    tx.execute(
-                        "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
-                        params![session_id, text],
-                    )?;
+                    insert_session_fts_row(&tx, session_id, text, false)?;
                 }
             }
             SessionRecord::ModelChange { model, .. } => {
@@ -436,24 +427,25 @@ impl SessionStore {
                      WHERE id = ?1",
                     params![session_id, ts, clean],
                 )?;
-                if let Some(old_raw) = old_title.as_deref()
-                    && !old_raw.trim().is_empty()
-                    && old_raw != clean
-                    && let Some(rid) = tx
-                        .query_row(
-                            "SELECT rowid FROM session_fts WHERE session_id = ?1 AND content = ?2 LIMIT 1",
-                            params![session_id, old_raw],
-                            |r| r.get::<_, i64>(0),
-                        )
-                        .optional()?
-                {
-                    tx.execute("DELETE FROM session_fts WHERE rowid = ?1", params![rid])?;
-                }
-                if !clean.is_empty() && old_title.as_deref() != Some(clean.as_str()) {
-                    tx.execute(
-                        "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
-                        params![session_id, clean],
-                    )?;
+                if old_title.as_deref() != Some(clean.as_str()) {
+                    let old_title_rowids: Vec<i64> = {
+                        let mut stmt = tx.prepare(
+                            "SELECT fts_rowid FROM session_fts_rows
+                             WHERE session_id = ?1 AND is_title = 1",
+                        )?;
+                        let rows = stmt.query_map(params![session_id], |r| r.get::<_, i64>(0))?;
+                        rows.collect::<rusqlite::Result<Vec<_>>>()?
+                    };
+                    for rid in old_title_rowids {
+                        tx.execute("DELETE FROM session_fts WHERE rowid = ?1", params![rid])?;
+                        tx.execute(
+                            "DELETE FROM session_fts_rows WHERE session_id = ?1 AND fts_rowid = ?2",
+                            params![session_id, rid],
+                        )?;
+                    }
+                    if !clean.is_empty() {
+                        insert_session_fts_row(&tx, session_id, &clean, true)?;
+                    }
                 }
             }
             SessionRecord::SessionEnd {
@@ -839,6 +831,7 @@ impl SessionStore {
         for r in rows {
             out.push(r?);
         }
+        attach_session_tags(&conn, &mut out)?;
         Ok(out)
     }
 
@@ -970,39 +963,26 @@ impl SessionStore {
         let mut out = Vec::new();
 
         if let Some(ref fts) = fts_query {
-            let sql = match &norm_tag {
-                Some(_) => format!(
-                    "SELECT {SESSION_SUMMARY_SELECT},
-                            COALESCE((
-                                SELECT snippet(session_fts, 1, '[', ']', '...', 18)
-                                FROM session_fts
-                                WHERE session_fts.session_id = sessions.id
-                                  AND session_fts MATCH ?2
-                                LIMIT 1
-                            ), '') AS snip
-                     FROM sessions
-                     WHERE repo_root = ?1
-                       AND id IN (SELECT session_id FROM session_fts WHERE session_fts MATCH ?2)
-                       AND id IN (SELECT session_id FROM session_tags WHERE tag = ?3)
-                     ORDER BY updated_ts DESC, id DESC
-                     LIMIT ?4"
-                ),
-                None => format!(
-                    "SELECT {SESSION_SUMMARY_SELECT},
-                            COALESCE((
-                                SELECT snippet(session_fts, 1, '[', ']', '...', 18)
-                                FROM session_fts
-                                WHERE session_fts.session_id = sessions.id
-                                  AND session_fts MATCH ?2
-                                LIMIT 1
-                            ), '') AS snip
-                     FROM sessions
-                     WHERE repo_root = ?1
-                       AND id IN (SELECT session_id FROM session_fts WHERE session_fts MATCH ?2)
-                     ORDER BY updated_ts DESC, id DESC
-                     LIMIT ?3"
-                ),
+            let tag_clause = if norm_tag.is_some() {
+                " AND sessions.id IN (SELECT session_id FROM session_tags WHERE tag = ?3)"
+            } else {
+                ""
             };
+            let limit_param = if norm_tag.is_some() { "?4" } else { "?3" };
+            let sql = format!(
+                "WITH fts_hits AS (
+                    SELECT session_id, MIN(rowid) AS hit_rowid
+                    FROM session_fts
+                    WHERE session_fts MATCH ?2
+                    GROUP BY session_id
+                )
+                SELECT {SESSION_SUMMARY_SELECT}, f.hit_rowid
+                FROM sessions
+                JOIN fts_hits f ON f.session_id = sessions.id
+                WHERE sessions.repo_root = ?1{tag_clause}
+                ORDER BY sessions.updated_ts DESC, sessions.id DESC
+                LIMIT {limit_param}"
+            );
             let mut stmt = conn.prepare(&sql)?;
             let mut sql_params: Vec<SqlValue> =
                 vec![SqlValue::Text(repo_str), SqlValue::Text(fts.clone())];
@@ -1011,18 +991,45 @@ impl SessionStore {
             }
             sql_params.push(SqlValue::Integer(capped_limit));
 
-            let rows = stmt.query_map(params_from_iter(sql_params), |row| {
-                let summary = row_to_session_summary(row)?;
-                let snip: String = row.get(16)?;
+            let matched: Vec<(SessionSummary, i64)> = stmt
+                .query_map(params_from_iter(sql_params), |row| {
+                    Ok((row_to_session_summary(row)?, row.get::<_, i64>(15)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+
+            let mut snippets: std::collections::HashMap<i64, String> =
+                std::collections::HashMap::new();
+            if !matched.is_empty() {
+                let placeholders = vec!["?"; matched.len()].join(", ");
+                let snip_sql = format!(
+                    "SELECT rowid, snippet(session_fts, 1, '[', ']', '...', 18)
+                     FROM session_fts
+                     WHERE session_fts MATCH ?1
+                       AND rowid IN ({placeholders})"
+                );
+                let mut snip_params: Vec<SqlValue> = Vec::with_capacity(matched.len() + 1);
+                snip_params.push(SqlValue::Text(fts.clone()));
+                for (_, rid) in &matched {
+                    snip_params.push(SqlValue::Integer(*rid));
+                }
+                let mut snip_stmt = conn.prepare(&snip_sql)?;
+                let snip_rows = snip_stmt.query_map(params_from_iter(snip_params), |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+                })?;
+                for row in snip_rows {
+                    let (rid, snip) = row?;
+                    snippets.insert(rid, snip);
+                }
+            }
+
+            for (summary, rid) in matched {
+                let snip = snippets.remove(&rid).unwrap_or_default();
                 let snippet = if snip.is_empty() {
                     summary.preview.clone()
                 } else {
                     truncate_chars(&sanitize_single_line(&snip), 200)
                 };
-                Ok(SessionSearchHit { summary, snippet })
-            })?;
-            for r in rows {
-                out.push(r?);
+                out.push(SessionSearchHit { summary, snippet });
             }
         } else {
             let mut sql_params: Vec<SqlValue> = vec![SqlValue::Text(repo_str)];
@@ -1043,6 +1050,20 @@ impl SessionStore {
             })?;
             for r in rows {
                 out.push(r?);
+            }
+        }
+
+        if !out.is_empty() {
+            let ids: Vec<SqlValue> = out
+                .iter()
+                .map(|h| SqlValue::Text(h.summary.id.clone()))
+                .collect();
+            let mut tag_map: std::collections::HashMap<String, Vec<String>> =
+                schema::query_tags_batch(&conn, "session_tags", "session_id", &ids)?;
+            for hit in &mut out {
+                if let Some(tags) = tag_map.remove(&hit.summary.id) {
+                    hit.summary.tags = tags;
+                }
             }
         }
 
@@ -1067,10 +1088,11 @@ impl SessionStore {
         let sql = format!(
             "SELECT {SESSION_SUMMARY_SELECT} FROM sessions WHERE id = ?1 AND repo_root = ?2"
         );
-        let summary = conn
+        let mut summary = conn
             .query_row(&sql, params![session_id, repo_str], row_to_session_summary)
             .optional()?
             .ok_or_else(|| anyhow!("Session '{session_id}' not found for this repository"))?;
+        summary.tags = query_session_tags(&conn, &summary.id)?;
 
         let raw_total: i64 = conn.query_row(
             "SELECT COUNT(*) FROM session_events

@@ -10,8 +10,12 @@ use crate::tool_display::ToolDisplay;
 use crate::tui::app::ChatItem;
 use crate::util::{random_hex, truncate_chars, truncate_utf8_bytes, xdg_path};
 use anyhow::{Context, Result, anyhow};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,7 +24,7 @@ pub(super) const MAX_LIST_RESULTS: usize = 2_000;
 pub(super) const MAX_EVENT_TEXT_BYTES: usize = 256 * 1024;
 pub(super) const MAX_SUMMARY_PREVIEW_CHARS: usize = 512;
 pub(super) const MAX_TAGS_PER_ITEM: usize = 32;
-pub(super) const SCHEMA_VERSION: i32 = 6;
+pub(super) const SCHEMA_VERSION: i32 = 7;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -479,11 +483,7 @@ pub(super) fn parse_filter_query(raw: &str) -> ParsedFilter {
 pub(super) const SESSION_SUMMARY_SELECT: &str =
     "id, parent_session_id, repo_root, repo_name, git_branch,
     agent, model, mode, title, SUBSTR(preview, 1, 512),
-    created_ts, updated_ts, message_count, last_acp_session_id, agent_session_deleted,
-    COALESCE((
-        SELECT GROUP_CONCAT(tag, ',')
-        FROM (SELECT tag FROM session_tags WHERE session_id = sessions.id ORDER BY tag ASC)
-    ), '') AS tags_csv";
+    created_ts, updated_ts, message_count, last_acp_session_id, agent_session_deleted";
 
 pub(super) fn row_to_session_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
     let id: String = row.get(0)?;
@@ -501,7 +501,6 @@ pub(super) fn row_to_session_summary(row: &rusqlite::Row<'_>) -> rusqlite::Resul
     let message_count: i64 = row.get(12)?;
     let last_acp_session_id: String = row.get(13)?;
     let deleted_int: i64 = row.get(14)?;
-    let tags_csv: String = row.get(15)?;
 
     Ok(SessionSummary {
         id,
@@ -519,16 +518,95 @@ pub(super) fn row_to_session_summary(row: &rusqlite::Row<'_>) -> rusqlite::Resul
         message_count: message_count.max(0) as usize,
         last_acp_session_id: sanitize_single_line(&last_acp_session_id),
         agent_session_deleted: deleted_int != 0,
-        tags: split_csv_tags(&tags_csv),
+        tags: Vec::new(),
     })
 }
 
-pub(super) fn split_csv_tags(csv: &str) -> Vec<String> {
-    csv.split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(sanitize_single_line)
-        .collect()
+const TAG_BATCH_CHUNK: usize = 500;
+
+pub(super) fn query_tags_batch<K>(
+    conn: &Connection,
+    table: &str,
+    id_col: &str,
+    ids: &[SqlValue],
+) -> Result<HashMap<K, Vec<String>>>
+where
+    K: rusqlite::types::FromSql + Eq + std::hash::Hash,
+{
+    let mut map: HashMap<K, Vec<String>> = HashMap::new();
+    for chunk in ids.chunks(TAG_BATCH_CHUNK) {
+        if chunk.is_empty() {
+            continue;
+        }
+        let placeholders = vec!["?"; chunk.len()].join(", ");
+        let sql = format!(
+            "SELECT {id_col}, tag FROM {table}
+             WHERE {id_col} IN ({placeholders})
+             ORDER BY {id_col} ASC, tag ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(chunk.iter().cloned()), |r| {
+            Ok((r.get::<_, K>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, tag) = row?;
+            map.entry(id).or_default().push(sanitize_single_line(&tag));
+        }
+    }
+    Ok(map)
+}
+
+pub(super) fn attach_session_tags(
+    conn: &Connection,
+    summaries: &mut [SessionSummary],
+) -> Result<()> {
+    if summaries.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<SqlValue> = summaries
+        .iter()
+        .map(|s| SqlValue::Text(s.id.clone()))
+        .collect();
+    let mut map: HashMap<String, Vec<String>> =
+        query_tags_batch(conn, "session_tags", "session_id", &ids)?;
+    for summary in summaries {
+        if let Some(tags) = map.remove(&summary.id) {
+            summary.tags = tags;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn insert_session_fts_row(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    content: &str,
+    is_title: bool,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
+        params![session_id, content],
+    )?;
+    let fts_rowid = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT OR REPLACE INTO session_fts_rows (session_id, fts_rowid, is_title)
+         VALUES (?1, ?2, ?3)",
+        params![session_id, fts_rowid, i64::from(is_title)],
+    )?;
+    Ok(())
+}
+
+pub(super) fn delete_session_fts_for_session(tx: &Transaction<'_>, session_id: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM session_fts
+         WHERE rowid IN (SELECT fts_rowid FROM session_fts_rows WHERE session_id = ?1)",
+        params![session_id],
+    )?;
+    tx.execute(
+        "DELETE FROM session_fts_rows WHERE session_id = ?1",
+        params![session_id],
+    )?;
+    Ok(())
 }
 
 pub(super) fn query_session_tags(conn: &Connection, session_id: &str) -> Result<Vec<String>> {
@@ -755,27 +833,26 @@ pub(super) fn recompute_session_aggregates(
         params![session_id, message_count, preview, updated_ts],
     )?;
 
-    tx.execute(
-        "DELETE FROM session_fts WHERE session_id = ?1",
-        params![session_id],
-    )?;
+    delete_session_fts_for_session(tx, session_id)?;
     if !title.trim().is_empty() {
-        tx.execute(
-            "INSERT INTO session_fts (session_id, content) VALUES (?1, ?2)",
-            params![session_id, title],
-        )?;
+        insert_session_fts_row(tx, session_id, &title, true)?;
     }
 
-    tx.execute(
-        "INSERT INTO session_fts (session_id, content)
-         SELECT ?1, text_body
-         FROM session_events
-         WHERE session_id = ?1
-           AND kind IN ('user_message', 'assistant_message')
-           AND TRIM(text_body) != ''
-         ORDER BY seq ASC",
-        params![session_id],
-    )?;
+    let event_texts: Vec<String> = {
+        let mut stmt = tx.prepare(
+            "SELECT text_body
+             FROM session_events
+             WHERE session_id = ?1
+               AND kind IN ('user_message', 'assistant_message')
+               AND TRIM(text_body) != ''
+             ORDER BY seq ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], |r| r.get::<_, String>(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for text in event_texts {
+        insert_session_fts_row(tx, session_id, &text, false)?;
+    }
     Ok(())
 }
 
@@ -838,10 +915,18 @@ pub(super) fn init_schema(conn: &mut Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_session_events_session_seq
             ON session_events(session_id, seq ASC);
+        CREATE INDEX IF NOT EXISTS idx_session_events_session_kind_ts
+            ON session_events(session_id, kind, ts DESC, seq DESC);
 
         CREATE VIRTUAL TABLE IF NOT EXISTS session_fts USING fts5(
             session_id UNINDEXED,
             content
+        );
+        CREATE TABLE IF NOT EXISTS session_fts_rows (
+            session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+            fts_rowid  INTEGER NOT NULL,
+            is_title   INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (session_id, fts_rowid)
         );
 
         CREATE TABLE IF NOT EXISTS session_tags (
@@ -877,7 +962,6 @@ pub(super) fn init_schema(conn: &mut Connection) -> Result<()> {
             ON memory_tags(tag);
 
         CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
-            memory_id UNINDEXED,
             content
         );
 
@@ -922,6 +1006,45 @@ pub(super) fn init_schema(conn: &mut Connection) -> Result<()> {
             "ALTER TABLE sessions ADD COLUMN sandbox TEXT NOT NULL DEFAULT ''",
             [],
         )?;
+    }
+
+    if version > 0 && version < 7 {
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS memory_fts;
+             CREATE VIRTUAL TABLE memory_fts USING fts5(content);
+             INSERT INTO memory_fts (rowid, content)
+             SELECT id, mem_key || char(10) || title || char(10) || content
+             FROM repo_memories;
+             DELETE FROM session_fts;
+             DELETE FROM session_fts_rows;",
+        )
+        .context("Failed to migrate FTS5 tables to schema v7")?;
+
+        let titles: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT id, title FROM sessions WHERE TRIM(title) != ''")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (sid, title) in titles {
+            insert_session_fts_row(&tx, &sid, &title, true)?;
+        }
+
+        let events: Vec<(String, String)> = {
+            let mut stmt = tx.prepare(
+                "SELECT session_id, text_body
+                 FROM session_events
+                 WHERE kind IN ('user_message', 'assistant_message')
+                   AND TRIM(text_body) != ''
+                 ORDER BY seq ASC",
+            )?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (sid, text) in events {
+            insert_session_fts_row(&tx, &sid, &text, false)?;
+        }
     }
 
     if version < SCHEMA_VERSION {

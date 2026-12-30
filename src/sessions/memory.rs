@@ -5,13 +5,14 @@
 use super::SessionStore;
 use super::schema::{
     MAX_LIST_RESULTS, MAX_SUMMARY_PREVIEW_CHARS, build_fts_query, escape_like, normalize_tag,
-    normalize_tag_vec, parse_filter_query, split_csv_tags, unix_now,
+    normalize_tag_vec, parse_filter_query, query_tags_batch, unix_now,
 };
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
 use crate::util::truncate_chars;
 use anyhow::{Result, anyhow};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
+use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -210,12 +211,12 @@ impl SessionStore {
         }
 
         tx.execute(
-            "DELETE FROM memory_fts WHERE memory_id = ?1",
+            "DELETE FROM memory_fts WHERE rowid = ?1",
             params![memory_id],
         )?;
         let fts_text = format!("{key}\n{clean_title}\n{clean_content}");
         tx.execute(
-            "INSERT INTO memory_fts (memory_id, content) VALUES (?1, ?2)",
+            "INSERT INTO memory_fts (rowid, content) VALUES (?1, ?2)",
             params![memory_id, fts_text],
         )?;
 
@@ -326,7 +327,7 @@ impl SessionStore {
         {
             let idx = sql_params.len() + 1;
             clauses.push(format!(
-                "id IN (SELECT memory_id FROM memory_fts WHERE memory_fts MATCH ?{idx})"
+                "id IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?{idx})"
             ));
             sql_params.push(SqlValue::Text(fts));
         }
@@ -344,7 +345,7 @@ impl SessionStore {
                       OR LOWER(source) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
                       OR LOWER(agent) LIKE LOWER(?{pat_idx}) ESCAPE '\\'
                       OR id IN (SELECT memory_id FROM memory_tags WHERE tag LIKE LOWER(?{pat_idx}) ESCAPE '\\')
-                      OR id IN (SELECT memory_id FROM memory_fts WHERE memory_fts MATCH ?{fts_idx}))"
+                      OR id IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?{fts_idx}))"
                 ));
             } else {
                 clauses.push(format!(
@@ -379,6 +380,7 @@ impl SessionStore {
         for r in rows {
             out.push(r?);
         }
+        attach_memory_summary_tags(&conn, &mut out)?;
         Ok(out)
     }
 
@@ -407,7 +409,7 @@ impl SessionStore {
         if let Some(ref fts) = fts_query {
             let idx = sql_params.len() + 1;
             clauses.push(format!(
-                "id IN (SELECT memory_id FROM memory_fts WHERE memory_fts MATCH ?{idx})"
+                "id IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?{idx})"
             ));
             sql_params.push(SqlValue::Text(fts.clone()));
         }
@@ -434,6 +436,7 @@ impl SessionStore {
         for r in rows {
             out.push(r?);
         }
+        attach_memory_entry_tags(&conn, &mut out)?;
         Ok(out)
     }
 
@@ -493,7 +496,7 @@ impl SessionStore {
             return Ok(false);
         };
         tx.execute(
-            "DELETE FROM memory_fts WHERE memory_id = ?1",
+            "DELETE FROM memory_fts WHERE rowid = ?1",
             params![memory_id],
         )?;
         let affected = tx.execute(
@@ -511,7 +514,7 @@ impl SessionStore {
             .map_err(|_| anyhow!("Session DB lock poisoned"))?;
         let tx = conn.transaction()?;
         tx.execute(
-            "DELETE FROM memory_fts WHERE memory_id = ?1",
+            "DELETE FROM memory_fts WHERE rowid = ?1",
             params![memory_id],
         )?;
         let affected = tx.execute(
@@ -525,18 +528,43 @@ impl SessionStore {
 
 pub(super) const MEMORY_SUMMARY_SELECT: &str =
     "id, repo_root, repo_name, mem_key, title, SUBSTR(content, 1, 512),
-    source, agent, created_ts, updated_ts,
-    COALESCE((
-        SELECT GROUP_CONCAT(tag, ',')
-        FROM (SELECT tag FROM memory_tags WHERE memory_id = repo_memories.id ORDER BY tag ASC)
-    ), '') AS tags_csv";
+    source, agent, created_ts, updated_ts";
 
 const MEMORY_ENTRY_SELECT: &str = "id, repo_root, repo_name, mem_key, title, content,
-    source, agent, created_ts, updated_ts,
-    COALESCE((
-        SELECT GROUP_CONCAT(tag, ',')
-        FROM (SELECT tag FROM memory_tags WHERE memory_id = repo_memories.id ORDER BY tag ASC)
-    ), '') AS tags_csv";
+    source, agent, created_ts, updated_ts";
+
+fn attach_memory_summary_tags(conn: &Connection, items: &mut [MemorySummary]) -> Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<SqlValue> = items.iter().map(|m| SqlValue::Integer(m.id)).collect();
+    let mut map: HashMap<i64, Vec<String>> =
+        query_tags_batch(conn, "memory_tags", "memory_id", &ids)?;
+    for item in items {
+        if let Some(tags) = map.remove(&item.id) {
+            item.tags = tags;
+        }
+    }
+    Ok(())
+}
+
+fn attach_memory_entry_tags(conn: &Connection, items: &mut [MemoryEntry]) -> Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<SqlValue> = items
+        .iter()
+        .map(|m| SqlValue::Integer(m.summary.id))
+        .collect();
+    let mut map: HashMap<i64, Vec<String>> =
+        query_tags_batch(conn, "memory_tags", "memory_id", &ids)?;
+    for item in items {
+        if let Some(tags) = map.remove(&item.summary.id) {
+            item.summary.tags = tags;
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn row_to_memory_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemorySummary> {
     let id: i64 = row.get(0)?;
@@ -549,7 +577,6 @@ pub(super) fn row_to_memory_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result
     let agent: String = row.get(7)?;
     let created_ts: i64 = row.get(8)?;
     let updated_ts: i64 = row.get(9)?;
-    let tags_csv: String = row.get(10)?;
 
     Ok(MemorySummary {
         id,
@@ -562,7 +589,7 @@ pub(super) fn row_to_memory_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result
         agent: sanitize_single_line(&agent),
         created_ts: created_ts.max(0) as u64,
         updated_ts: updated_ts.max(0) as u64,
-        tags: split_csv_tags(&tags_csv),
+        tags: Vec::new(),
     })
 }
 
@@ -577,7 +604,6 @@ fn row_to_memory_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryEntry>
     let agent: String = row.get(7)?;
     let created_ts: i64 = row.get(8)?;
     let updated_ts: i64 = row.get(9)?;
-    let tags_csv: String = row.get(10)?;
 
     let snippet = truncate_chars(
         &sanitize_single_line(&raw_content),
@@ -595,7 +621,7 @@ fn row_to_memory_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryEntry>
             agent: sanitize_single_line(&agent),
             created_ts: created_ts.max(0) as u64,
             updated_ts: updated_ts.max(0) as u64,
-            tags: split_csv_tags(&tags_csv),
+            tags: Vec::new(),
         },
         content: sanitize_terminal_text(&raw_content),
     })
@@ -603,9 +629,13 @@ fn row_to_memory_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<MemoryEntry>
 
 fn query_memory_entry_by_id(conn: &Connection, memory_id: i64) -> Result<Option<MemoryEntry>> {
     let sql = format!("SELECT {MEMORY_ENTRY_SELECT} FROM repo_memories WHERE id = ?1");
-    Ok(conn
+    let mut entry = conn
         .query_row(&sql, params![memory_id], row_to_memory_entry)
-        .optional()?)
+        .optional()?;
+    if let Some(ref mut e) = entry {
+        attach_memory_entry_tags(conn, std::slice::from_mut(e))?;
+    }
+    Ok(entry)
 }
 
 pub(crate) fn sort_memory_summaries(list: &mut [MemorySummary], sort: MemorySort) {
