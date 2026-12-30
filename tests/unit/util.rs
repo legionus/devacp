@@ -184,3 +184,17 @@ fn trim_incomplete_utf8_tail_preserves_complete_and_cuts_partial_sequences() {
     // Invalid trailing byte is left as-is for lossy decoding.
     assert_eq!(trim_incomplete_utf8_tail(&[b'x', 0xFF]), 2);
 }
+
+#[test]
+fn truncate_chars_handles_boundary_lengths_and_multibyte_utf8() {
+    assert_eq!(truncate_chars("", 0), "");
+    assert_eq!(truncate_chars("a", 0), "");
+    assert_eq!(truncate_chars("abc", 3), "abc");
+    assert_eq!(truncate_chars("abcd", 3), "abc");
+    assert_eq!(truncate_chars("abcd", 4), "abcd");
+    assert_eq!(truncate_chars("abcde", 4), "a...");
+    assert_eq!(truncate_chars("привет", 6), "привет");
+    assert_eq!(truncate_chars("привет!", 6), "при...");
+    assert_eq!(truncate_chars("😀😁😂😃", 3), "😀😁😂");
+    assert_eq!(truncate_chars("😀😁😂😃😄", 4), "😀...");
+}

@@ -98,3 +98,9 @@ fn strips_zero_width_and_line_separator_characters() {
     let mixed = "ok\u{200B}\u{202E}bad\u{202C}\u{2028}end";
     assert_eq!(sanitize_terminal_text(mixed), "okbadend");
 }
+
+#[test]
+fn sanitize_single_line_strips_ansi_bidi_and_collapses_newlines_in_one_pass() {
+    let raw = "first\nsecond\r\n\x1b[31m\u{202E}third\u{202C}\x1b[0m\tend";
+    assert_eq!(sanitize_single_line(raw), "first second third    end");
+}

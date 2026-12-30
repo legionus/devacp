@@ -418,3 +418,40 @@ fn push_cancelled_tool_results_replies_for_remaining_calls() {
     assert_eq!(msgs[2].tool_call_id.as_deref(), Some("call_3"));
     assert_eq!(msgs[2].content, "Tool call cancelled by user");
 }
+
+#[test]
+fn prune_context_with_tools_counts_schema_tokens_and_prunes_linearly() {
+    let mut msgs = vec![
+        OllamaMessage::system("sys".to_string()),
+        OllamaMessage::user("turn-1".to_string()),
+        OllamaMessage::assistant("a".repeat(240), None, Vec::new()),
+        OllamaMessage::user("turn-2".to_string()),
+        OllamaMessage::assistant("b".repeat(240), None, Vec::new()),
+        OllamaMessage::user("recent-1".to_string()),
+        OllamaMessage::assistant("recent-2".to_string(), None, Vec::new()),
+        OllamaMessage::user("recent-3".to_string()),
+        OllamaMessage::assistant("recent-4".to_string(), None, Vec::new()),
+        OllamaMessage::user("recent-5".to_string()),
+        OllamaMessage::assistant("recent-6".to_string(), None, Vec::new()),
+    ];
+
+    // Without tool schema tokens, context (~238 tok) is below threshold (340 for num_ctx=400).
+    let mut no_tools = msgs.clone();
+    assert!(!prune_context_if_needed_with_tools(
+        &mut no_tools,
+        0,
+        400,
+        0
+    ));
+    assert_eq!(no_tools.len(), msgs.len());
+
+    // With tool schema tokens pushing past threshold, oldest full turns are dropped
+    // while keeping system prompt and the protected recent tail.
+    assert!(prune_context_if_needed_with_tools(&mut msgs, 0, 400, 120));
+    assert_eq!(msgs[0].role, "system");
+    assert_eq!(msgs.last().map(|m| m.content.as_str()), Some("recent-6"));
+    assert!(
+        !msgs.iter().any(|m| m.content == "turn-1"),
+        "expected oldest turn to be pruned: {msgs:?}"
+    );
+}

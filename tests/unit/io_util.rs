@@ -107,3 +107,12 @@ async fn bounded_stream_head_tail_handles_exact_and_single_huge_chunk() {
     assert!(text.contains("... [omitted "), "missing marker: {text}");
     assert!(text.ends_with("-TAIL"), "missing tail: {text}");
 }
+
+#[test]
+fn bytes_to_string_lossy_handles_valid_and_invalid_utf8() {
+    let valid = "привет, devacp".as_bytes().to_vec();
+    assert_eq!(bytes_to_string_lossy(valid), "привет, devacp");
+
+    let invalid = vec![b'o', b'k', 0xFF, b'!'];
+    assert_eq!(bytes_to_string_lossy(invalid), "ok\u{FFFD}!");
+}
