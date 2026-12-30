@@ -238,3 +238,34 @@ fn full_redraw_respects_wide_and_vs16_cells() {
         .unwrap();
     assert!(pos_trail < pos_lead, "coords: {coords:?}");
 }
+
+#[test]
+fn fixed_diff_terminal_reuses_buffer_allocations_across_frames() {
+    let backend = RecordingBackend::new(20, 6);
+    let term = Terminal::new(backend).unwrap();
+    let mut fixed = FixedDiffTerminal::new(term);
+    let theme = Theme::default();
+
+    fixed.draw(|f| paint_sample_screen(f, &theme)).unwrap();
+    fixed.draw(|f| paint_sample_screen(f, &theme)).unwrap();
+    let ptr_a = fixed.prev_buffer.content.as_ptr();
+    let ptr_b = fixed.curr_buffer.content.as_ptr();
+    let cap_a = fixed.prev_buffer.content.capacity();
+    let cap_b = fixed.curr_buffer.content.capacity();
+    assert!(cap_a > 0 && cap_b > 0);
+
+    // Third steady-state frame swaps the two existing allocations with no reallocation.
+    fixed.draw(|f| paint_sample_screen(f, &theme)).unwrap();
+    assert_eq!(fixed.prev_buffer.content.as_ptr(), ptr_b);
+    assert_eq!(fixed.curr_buffer.content.as_ptr(), ptr_a);
+    assert_eq!(fixed.prev_buffer.content.capacity(), cap_b);
+    assert_eq!(fixed.curr_buffer.content.capacity(), cap_a);
+
+    // invalidate() forces a full redraw without discarding buffer capacity.
+    fixed.invalidate();
+    assert!(!fixed.prev_valid);
+    assert_eq!(fixed.prev_buffer.content.capacity(), cap_b);
+    fixed.draw(|f| paint_sample_screen(f, &theme)).unwrap();
+    assert!(fixed.prev_valid);
+    assert_eq!(fixed.terminal.backend().last_updates().len(), 20 * 6);
+}
