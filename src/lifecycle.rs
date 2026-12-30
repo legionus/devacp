@@ -161,7 +161,7 @@ impl PodmanContainerWatcher {
         )
     }
 
-    fn spawn_with<FSpawn, FCheck, FFut>(
+    pub(crate) fn spawn_with<FSpawn, FCheck, FFut>(
         container_name: String,
         spawn_waiter: FSpawn,
         is_running: FCheck,

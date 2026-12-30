@@ -857,3 +857,275 @@ async fn edit_worker_auto_restarts_safely_without_replaying_in_flight_apply_and_
     );
     assert_eq!(spawn_count.load(Ordering::SeqCst), 3);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn edit_worker_proactively_restarts_in_background_on_process_exit_and_enforces_budget() {
+    use std::sync::atomic::AtomicUsize;
+    use tokio::process::ChildStdin;
+
+    let spawn_count = Arc::new(AtomicUsize::new(0));
+    let spawn_count_cb = Arc::clone(&spawn_count);
+    let (spawn_tx, mut spawn_rx) = watch::channel(0usize);
+    let stdins: Arc<std::sync::Mutex<Vec<ChildStdin>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stdins_cb = Arc::clone(&stdins);
+
+    let spawner: WorkerSpawner = Box::new(move || {
+        let n = spawn_count_cb.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let child_stdin = child.stdin.take().unwrap();
+        stdins_cb.lock().unwrap().push(child_stdin);
+
+        let (client_io, server_io) = duplex(64 * 1024);
+        let (client_r, client_w) = tokio::io::split(client_io);
+        let (mut server_r, mut server_w) = {
+            let (r, w) = tokio::io::split(server_io);
+            (BufReader::new(r), w)
+        };
+
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = read_bounded_line(&mut server_r, MAX_LINE_BYTES).await {
+                let req: EditWorkerRequest = serde_json::from_str(line.trim()).unwrap();
+                match req.op {
+                    EditWorkerOp::Ping => {
+                        let resp = EditWorkerResponse {
+                            id: req.id,
+                            ok: true,
+                            pong: true,
+                            prepared: None,
+                            text: None,
+                            error_kind: None,
+                            message: None,
+                        };
+                        if write_json_line(&mut server_w, &resp, "mock edit worker")
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    EditWorkerOp::Prepare { .. } => {
+                        let prepared = PreparedWrite {
+                            ops: vec![PreparedFileOp::Write {
+                                rel_path: "src/lib.rs".to_string(),
+                                content: format!("from-{n}\n"),
+                                summary_note: None,
+                                expected_state: None,
+                            }],
+                            approval_title: "Write src/lib.rs".to_string(),
+                            diff_preview: format!("+ from-{n}"),
+                            display: ToolDisplay::minimal("write"),
+                        };
+                        let resp = EditWorkerResponse {
+                            id: req.id,
+                            ok: true,
+                            pong: false,
+                            prepared: Some(prepared),
+                            text: None,
+                            error_kind: None,
+                            message: None,
+                        };
+                        if write_json_line(&mut server_w, &resp, "mock edit worker")
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    EditWorkerOp::Apply { .. } => break,
+                }
+            }
+        });
+
+        let _ = spawn_tx.send(n);
+        Ok(LiveWorkerInstance::from_io_with_watchers(
+            BufReader::new(client_r),
+            client_w,
+            Some(ProcessWatcher::spawn(child)),
+            None,
+        ))
+    });
+
+    let worker = McpEditWorker::from_spawner(spawner).await.unwrap();
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+
+    // Kill instance #1 while idle (no tool call made).
+    let stdin1 = stdins.lock().unwrap().remove(0);
+    drop(stdin1);
+    tokio::time::timeout(Duration::from_secs(5), spawn_rx.wait_for(|&n| n >= 2))
+        .await
+        .expect("timed out waiting for proactive background restart #2")
+        .unwrap();
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+
+    // Next call reuses the proactively restarted worker (#2) without another respawn.
+    let prepared = worker
+        .prepare_edit(json!({ "op": "write", "path": "src/lib.rs", "content": "x\n" }))
+        .await
+        .unwrap();
+    assert_eq!(prepared.diff_preview, "+ from-2");
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+
+    // Kill instance #2 while idle -> proactive restart #3 (2/2 budget used).
+    let stdin2 = stdins.lock().unwrap().remove(0);
+    drop(stdin2);
+    tokio::time::timeout(Duration::from_secs(5), spawn_rx.wait_for(|&n| n >= 3))
+        .await
+        .expect("timed out waiting for proactive background restart #3")
+        .unwrap();
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 3);
+
+    // Kill instance #3 while idle -> budget exhausted, must not respawn #4.
+    let stdin3 = stdins.lock().unwrap().remove(0);
+    drop(stdin3);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 3);
+
+    worker.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 3);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn repo_worker_proactively_restarts_in_background_on_podman_watcher_stop_and_not_on_shutdown()
+{
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use tokio::process::ChildStdin;
+
+    let spawn_count = Arc::new(AtomicUsize::new(0));
+    let spawn_count_cb = Arc::clone(&spawn_count);
+    let (spawn_tx, mut spawn_rx) = watch::channel(0usize);
+    let waiter_stdins: Arc<std::sync::Mutex<Vec<ChildStdin>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let waiter_stdins_cb = Arc::clone(&waiter_stdins);
+    let proc_stdins: Arc<std::sync::Mutex<Vec<ChildStdin>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let proc_stdins_cb = Arc::clone(&proc_stdins);
+    let container_running_flag = Arc::new(AtomicBool::new(true));
+    let running_flag_cb = Arc::clone(&container_running_flag);
+
+    let spawner: WorkerSpawner = Box::new(move || {
+        let n = spawn_count_cb.fetch_add(1, Ordering::SeqCst) + 1;
+
+        let mut proc_child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let proc_stdin = proc_child.stdin.take().unwrap();
+        proc_stdins_cb.lock().unwrap().push(proc_stdin);
+
+        let waiter_stdins_inner = Arc::clone(&waiter_stdins_cb);
+        let running_flag_inner = Arc::clone(&running_flag_cb);
+        let podman_watcher = PodmanContainerWatcher::spawn_with(
+            format!("devacp-mcp-test-{n}"),
+            move |_| {
+                let mut waiter = Command::new("cat")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true)
+                    .spawn()?;
+                let w_stdin = waiter.stdin.take().unwrap();
+                waiter_stdins_inner.lock().unwrap().push(w_stdin);
+                Ok(waiter)
+            },
+            move |_| {
+                let flag = Arc::clone(&running_flag_inner);
+                async move { flag.load(Ordering::SeqCst) }
+            },
+            Duration::from_millis(10),
+        )
+        .unwrap();
+
+        let (client_io, server_io) = duplex(64 * 1024);
+        let (client_r, client_w) = tokio::io::split(client_io);
+        let (mut server_r, mut server_w) = {
+            let (r, w) = tokio::io::split(server_io);
+            (BufReader::new(r), w)
+        };
+
+        tokio::spawn(async move {
+            while let Ok(Some(line)) = read_bounded_line(&mut server_r, MAX_LINE_BYTES).await {
+                let req: WorkerRequest = serde_json::from_str(line.trim()).unwrap();
+                let resp = if req.ping {
+                    WorkerResponse {
+                        id: req.id,
+                        ok: true,
+                        pong: true,
+                        is_git: Some(true),
+                        git_error: None,
+                        text: None,
+                        display: None,
+                        error_kind: None,
+                        message: None,
+                    }
+                } else {
+                    WorkerResponse {
+                        id: req.id,
+                        ok: true,
+                        pong: false,
+                        is_git: None,
+                        git_error: None,
+                        text: Some(format!("from-{n}")),
+                        display: Some(ToolDisplay::minimal("repo_inspect")),
+                        error_kind: None,
+                        message: None,
+                    }
+                };
+                if write_json_line(&mut server_w, &resp, "mock repo worker")
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let _ = spawn_tx.send(n);
+        Ok(LiveWorkerInstance::from_io_with_watchers(
+            BufReader::new(client_r),
+            client_w,
+            Some(ProcessWatcher::spawn(proc_child)),
+            Some(podman_watcher),
+        ))
+    });
+
+    let worker = McpRepoWorker::from_spawner(spawner, true).await.unwrap();
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+
+    // Simulate container stopping while the worker process handle is still alive and idle.
+    container_running_flag.store(false, Ordering::SeqCst);
+    let waiter1 = waiter_stdins.lock().unwrap().remove(0);
+    drop(waiter1);
+
+    tokio::time::timeout(Duration::from_secs(5), spawn_rx.wait_for(|&n| n >= 2))
+        .await
+        .expect("timed out waiting for proactive restart after podman stop")
+        .unwrap();
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+
+    // Restore running flag for container #2 and verify the restarted worker answers calls.
+    container_running_flag.store(true, Ordering::SeqCst);
+    let out = worker
+        .call_tool("repo_inspect", json!({ "op": "overview" }))
+        .await
+        .unwrap();
+    assert_eq!(out.text, "from-2");
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+
+    // Explicit shutdown must not trigger a restart.
+    worker.shutdown().await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(spawn_count.load(Ordering::SeqCst), 2);
+}
