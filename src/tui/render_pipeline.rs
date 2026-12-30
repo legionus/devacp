@@ -11,7 +11,8 @@
 //!
 //! 1. `Terminal::autoresize` (resizes buffers and clears the screen on change)
 //! 2. render the frame into the current buffer
-//! 3. clone the rendered buffer and diff it against the previous frame's clone
+//! 3. copy the rendered buffer into a reused scratch buffer and diff it
+//!    against the previous frame's buffer
 //! 4. send the diff to the backend
 //! 5. apply the cursor position requested by the render pass
 //! 6. swap buffers and flush the backend
@@ -27,13 +28,22 @@ use ratatui::buffer::{Buffer, Cell, CellWidth};
 use ratatui::layout::Position;
 use ratatui::{Frame, Terminal};
 
+/// Copy `src` into `dst` while reusing `dst.content`'s existing allocation.
+fn copy_buffer_reusing_alloc(dst: &mut Buffer, src: &Buffer) {
+    dst.area = src.area;
+    dst.content.clone_from(&src.content);
+}
+
 /// A wrapper around [`Terminal`] that renders through the patched
 /// [`BufferDiff`](crate::tui::diff::BufferDiff) instead of the stock diff.
 pub(crate) struct FixedDiffTerminal<B: Backend> {
     terminal: Terminal<B>,
-    /// Clone of the previous frame's buffer, used as the diff baseline.
-    /// `None` forces a full redraw of every cell on the next frame.
-    prev_buffer: Option<Buffer>,
+    /// Previous frame's buffer, reused as the diff baseline across frames.
+    prev_buffer: Buffer,
+    /// Scratch buffer receiving the current frame before swapping with `prev_buffer`.
+    curr_buffer: Buffer,
+    /// Whether `prev_buffer` holds a valid baseline; `false` forces a full redraw.
+    prev_valid: bool,
 }
 
 impl<B: Backend> FixedDiffTerminal<B> {
@@ -41,7 +51,9 @@ impl<B: Backend> FixedDiffTerminal<B> {
     pub(crate) fn new(terminal: Terminal<B>) -> Self {
         Self {
             terminal,
-            prev_buffer: None,
+            prev_buffer: Buffer::default(),
+            curr_buffer: Buffer::default(),
+            prev_valid: false,
         }
     }
 
@@ -58,17 +70,12 @@ impl<B: Backend> FixedDiffTerminal<B> {
         // already reports the new dimensions), whereas `current_buffer_mut().area`
         // holds ratatui's cached buffer dimensions before resize. When `autoresize()`
         // resizes buffers it clears the terminal screen, so `prev_buffer` is stale
-        // and must be dropped to force a full redraw.
+        // and must be invalidated to force a full redraw.
         let area_before = self.terminal.current_buffer_mut().area;
         self.terminal.autoresize()?;
         let area_after = self.terminal.current_buffer_mut().area;
-        if area_after != area_before
-            || self
-                .prev_buffer
-                .as_ref()
-                .is_some_and(|prev| prev.area != area_after)
-        {
-            self.prev_buffer = None;
+        if area_after != area_before || (self.prev_valid && self.prev_buffer.area != area_after) {
+            self.prev_valid = false;
         }
 
         // Step 2: render into the current buffer and get the cursor position.
@@ -77,20 +84,17 @@ impl<B: Backend> FixedDiffTerminal<B> {
             render_callback(&mut frame)
         };
 
-        // Step 3: clone the rendered buffer as the new diff baseline.
-        let current_buffer = self.terminal.current_buffer_mut().clone();
+        // Step 3: copy the rendered buffer into our reused scratch buffer.
+        copy_buffer_reusing_alloc(&mut self.curr_buffer, self.terminal.current_buffer_mut());
 
         // Step 4: send the diff (or every cell on the first frame / after a
         // resize / after invalidate) to the backend.
-        match &self.prev_buffer {
-            Some(prev) => {
-                let updates = BufferDiff::new(prev, &current_buffer);
-                self.terminal.backend_mut().draw(updates)?;
-            }
-            None => {
-                let updates = full_redraw_updates(&current_buffer);
-                self.terminal.backend_mut().draw(updates.into_iter())?;
-            }
+        if self.prev_valid {
+            let updates = BufferDiff::new(&self.prev_buffer, &self.curr_buffer);
+            self.terminal.backend_mut().draw(updates)?;
+        } else {
+            let updates = full_redraw_updates(&self.curr_buffer);
+            self.terminal.backend_mut().draw(updates.into_iter())?;
         }
 
         // Step 5: apply the cursor position requested by the render pass.
@@ -104,14 +108,15 @@ impl<B: Backend> FixedDiffTerminal<B> {
 
         // Step 6: swap buffers and flush the backend's output buffer.
         self.terminal.swap_buffers();
-        self.prev_buffer = Some(current_buffer);
+        std::mem::swap(&mut self.prev_buffer, &mut self.curr_buffer);
+        self.prev_valid = true;
         self.terminal.backend_mut().flush()
     }
 
     /// Marks the previous-frame diff baseline as stale so the next `draw()`
     /// repaints every cell in place without clearing the screen first.
     pub(crate) fn invalidate(&mut self) {
-        self.prev_buffer = None;
+        self.prev_valid = false;
     }
 
     /// Clears the terminal screen and forces a full redraw on the next frame.
@@ -120,11 +125,11 @@ impl<B: Backend> FixedDiffTerminal<B> {
     /// cursor position via a DSR (`ESC[6n`) round-trip. Terminals that do not
     /// answer the query in time make that call fail (and, with it, any action
     /// that clears after resuming from an external program such as the git
-    /// diff pager). Clearing the region directly is enough here: dropping
+    /// diff pager). Clearing the region directly is enough here: invalidating
     /// `prev_buffer` forces every cell to be redrawn on the next frame anyway.
     pub(crate) fn clear(&mut self) -> Result<(), B::Error> {
         self.terminal.backend_mut().clear_region(ClearType::All)?;
-        self.prev_buffer = None;
+        self.prev_valid = false;
         Ok(())
     }
 }
