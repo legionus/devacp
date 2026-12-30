@@ -609,6 +609,175 @@ fn refresh_agent_picker_catalog(app: &mut AppState, runtime_mgr: &RuntimeManager
     }
 }
 
+const RENDER_FRAME_INTERVAL: Duration = Duration::from_millis(20);
+const MAX_STREAM_BATCH: usize = 64;
+const MAX_STREAM_BATCH_BUDGET: Duration = Duration::from_millis(8);
+
+struct AcpLoopEffect {
+    immediate: bool,
+    items_mutated: bool,
+}
+
+fn needs_animation_tick(app: &AppState) -> bool {
+    app.is_generating
+        || matches!(
+            app.modal,
+            Some(
+                ActiveModal::AuthDialog {
+                    in_progress: Some(_),
+                    ..
+                } | ActiveModal::AgentBuild(crate::tui::app::AgentBuildModalState {
+                    phase: AgentBuildPhase::Building,
+                    ..
+                }) | ActiveModal::Permission { .. }
+                    | ActiveModal::Elicitation(_)
+            )
+        )
+}
+
+fn is_streaming_acp_event(ev: &AcpEvent) -> bool {
+    matches!(
+        ev,
+        AcpEvent::SessionUpdate { .. }
+            | AcpEvent::StderrLine(_)
+            | AcpEvent::RateLimitUpdate(_)
+            | AcpEvent::QuotaStatusUpdate(_)
+    )
+}
+
+async fn process_acp_event_in_loop(
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    env: RunnerEnv<'_>,
+    ev: AcpEvent,
+) -> AcpLoopEffect {
+    if let AcpEvent::AgentExited { reason } = ev {
+        events::handle_agent_exited(reason, app, runtime_mgr, logger, env).await;
+        return AcpLoopEffect {
+            immediate: true,
+            items_mutated: true,
+        };
+    }
+    if let AcpEvent::AuthFinished {
+        attempt_id,
+        method_id,
+        result,
+    } = ev
+    {
+        if !runtime_mgr.take_matching_auth_attempt(attempt_id) {
+            tracing::debug!(
+                "Ignoring stale AuthFinished (attempt_id={attempt_id}, method={method_id})"
+            );
+            return AcpLoopEffect {
+                immediate: false,
+                items_mutated: false,
+            };
+        }
+        match result {
+            Ok(()) => {
+                if matches!(app.modal, Some(ActiveModal::AuthDialog { .. })) {
+                    app.modal = None;
+                    app.promote_next_acp_modal();
+                }
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "Authenticated with '{}' ({}).",
+                    app.agent_name,
+                    sanitize_single_line(&method_id)
+                )));
+                actions::trigger_quota_refresh_if_supported(app, runtime_mgr);
+                if let Some(action) = runtime_mgr.pending_action.take() {
+                    actions::run_pending_chat_action(action, app, runtime_mgr, logger, env).await;
+                }
+            }
+            Err(err) => {
+                let clean = sanitize_single_line(&err);
+                if let Some(ActiveModal::AuthDialog {
+                    in_progress, error, ..
+                }) = &mut app.modal
+                {
+                    *in_progress = None;
+                    *error = Some(clean);
+                } else {
+                    runtime_mgr.pending_action = None;
+                    app.items.push(ChatItem::SystemNotice(format!(
+                        "Authentication failed: {clean}"
+                    )));
+                }
+            }
+        }
+        return AcpLoopEffect {
+            immediate: true,
+            items_mutated: true,
+        };
+    }
+    let streaming = is_streaming_acp_event(&ev);
+    let notify_body = match &ev {
+        AcpEvent::PermissionRequest { .. } => Some("Permission required"),
+        AcpEvent::ElicitationRequest { .. } => Some("Input required"),
+        _ => None,
+    };
+    if let Some(body) = notify_body
+        && !app.terminal_focused
+    {
+        terminal::emit_terminal_notification(app.notify_mode, "devacp", body);
+    }
+    let turn_elapsed = app.turn_started_at.map(|s| s.elapsed());
+    let turn_finished = matches!(
+        &ev,
+        AcpEvent::TurnFinished { session_id, .. }
+            if session_id.is_empty()
+                || app.session_id.is_empty()
+                || session_id == &app.session_id
+    );
+    let turn_completed_ok = matches!(
+        &ev,
+        AcpEvent::TurnFinished {
+            session_id,
+            result: Ok(outcome),
+        } if outcome.stop_reason == "end_turn"
+            && (session_id.is_empty()
+                || app.session_id.is_empty()
+                || session_id == &app.session_id)
+    );
+    events::handle_acp_event(app, ev, logger);
+    let mut immediate = !streaming;
+    if app.is_generating
+        && app.loop_guard.mode == crate::loop_guard::LoopGuardMode::Cancel
+        && let Some(warn) = app.loop_warning.clone()
+    {
+        let msg = format!(
+            "Auto-cancelled turn due to repeated read-only tool loop ({}).",
+            warn.trim()
+        );
+        cancel_active_turn(app, runtime_mgr, logger, msg);
+        immediate = true;
+    }
+    if turn_finished {
+        immediate = true;
+        if !app.terminal_focused && turn_elapsed.is_some_and(|d| d >= Duration::from_secs(10)) {
+            terminal::emit_terminal_notification(app.notify_mode, "devacp", "Agent turn completed");
+        }
+        runtime_mgr.finish_active_turn_checkpoint().await;
+        runtime_mgr.sync_cockpit_status(app).await;
+        if turn_completed_ok
+            && !app.is_generating
+            && !app.read_only
+            && !app.queued_prompts.is_empty()
+        {
+            if app.modal.is_none() {
+                dispatch_next_queued_prompt(app, runtime_mgr, logger, env).await;
+            } else {
+                app.deferred_queued_prompt_dispatch = true;
+            }
+        }
+    }
+    AcpLoopEffect {
+        immediate,
+        items_mutated: true,
+    }
+}
+
 async fn event_loop(
     terminal: &mut crate::tui::render_pipeline::FixedDiffTerminal<CrosstermBackend<io::Stdout>>,
     app: &mut AppState,
@@ -624,6 +793,7 @@ async fn event_loop(
     let (boot_rx, pipe_rx, sandbox_err_rx) = channels;
     let mut term_events = EventStream::new();
     let mut tick_interval = tokio::time::interval(Duration::from_millis(100));
+    tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sigterm = crate::util::SigtermWatcher::new();
     let (perm_expired_tx, mut perm_expired_rx) = mpsc::channel::<()>(64);
     let (agent_probe_tx, mut agent_probe_rx) = mpsc::channel::<(u64, ProbeSnapshot)>(8);
@@ -634,6 +804,13 @@ async fn event_loop(
     let mut agent_build_recipe: Option<&'static AgentRecipe> = None;
     let mut agent_build_seq: u64 = 0;
     let mut active_agent_build_id: Option<u64> = None;
+    let mut dirty = true;
+    let mut immediate_draw = true;
+    let mut last_draw = tokio::time::Instant::now()
+        .checked_sub(RENDER_FRAME_INTERVAL)
+        .unwrap_or_else(tokio::time::Instant::now);
+    let mut render_deadline: Option<tokio::time::Instant> = None;
+    let mut items_dirty = false;
 
     loop {
         if app.agent_probe_requested {
@@ -710,19 +887,42 @@ async fn event_loop(
             });
         }
 
-        if app.modal.is_none() && !app.promote_next_acp_modal() {
-            app.promote_pending_sandbox_error();
+        if app.modal.is_none()
+            && (app.promote_next_acp_modal() || app.promote_pending_sandbox_error())
+        {
+            dirty = true;
+            immediate_draw = true;
         }
         if app.deferred_queued_prompt_dispatch && app.modal.is_none() {
             dispatch_next_queued_prompt(app, runtime_mgr, logger, env).await;
+            dirty = true;
+            immediate_draw = true;
+            items_dirty = true;
         }
-        terminal::sync_window_title(app);
-        terminal::sync_mouse_capture(app);
-        terminal.draw(|frame| {
-            crate::tui::ui::render(frame, app);
-            app.cursor_pos
-                .map(|(x, y)| ratatui::layout::Position::new(x, y))
-        })?;
+        if items_dirty {
+            if app.cap_ephemeral_items() > 0 || app.evict_oldest_persisted_items() > 0 {
+                app.transcript_cache.invalidate_all();
+                dirty = true;
+            }
+            items_dirty = false;
+        }
+        if dirty {
+            if immediate_draw || last_draw.elapsed() >= RENDER_FRAME_INTERVAL {
+                terminal::sync_window_title(app);
+                terminal::sync_mouse_capture(app);
+                terminal.draw(|frame| {
+                    crate::tui::ui::render(frame, app);
+                    app.cursor_pos
+                        .map(|(x, y)| ratatui::layout::Position::new(x, y))
+                })?;
+                dirty = false;
+                immediate_draw = false;
+                render_deadline = None;
+                last_draw = tokio::time::Instant::now();
+            } else if render_deadline.is_none() {
+                render_deadline = Some(last_draw + RENDER_FRAME_INTERVAL);
+            }
+        }
         if app.should_quit {
             break;
         }
@@ -734,7 +934,15 @@ async fn event_loop(
                 app.should_quit = true;
                 break;
             }
-            _ = tick_interval.tick() => {
+            _ = async {
+                if let Some(dl) = render_deadline {
+                    tokio::time::sleep_until(dl).await;
+                }
+            }, if render_deadline.is_some() => {
+                immediate_draw = true;
+                render_deadline = None;
+            }
+            _ = tick_interval.tick(), if needs_animation_tick(app) => {
                 if app.is_generating
                     || matches!(
                         app.modal,
@@ -748,11 +956,21 @@ async fn event_loop(
                     )
                 {
                     app.tick = app.tick.wrapping_add(1);
+                    dirty = true;
+                    immediate_draw = true;
                 }
-                dismiss_expired_permission_modal(app);
+                if dismiss_expired_permission_modal(app) {
+                    dirty = true;
+                    immediate_draw = true;
+                    items_dirty = true;
+                }
             }
             Some(()) = perm_expired_rx.recv() => {
-                dismiss_expired_permission_modal(app);
+                if dismiss_expired_permission_modal(app) {
+                    dirty = true;
+                    immediate_draw = true;
+                    items_dirty = true;
+                }
             }
             maybe_probe = agent_probe_rx.recv() => {
                 if let Some((probe_id, snap)) = maybe_probe
@@ -760,73 +978,94 @@ async fn event_loop(
                 {
                     runtime_mgr.probe_snapshot = Some(snap);
                     refresh_agent_picker_catalog(app, runtime_mgr);
+                    dirty = true;
+                    immediate_draw = true;
                 }
             }
             maybe_build = agent_build_rx.recv() => {
-                if let Some(msg) = maybe_build {
-                    match msg {
-                        AgentBuildMsg::Line { id, line } if active_agent_build_id == Some(id) => {
-                            if let Some(ActiveModal::AgentBuild(state)) = &mut app.modal {
-                                if state.output_lines.len() >= MAX_AGENT_BUILD_OUTPUT_LINES {
-                                    let drop_n = state.output_lines.len() - MAX_AGENT_BUILD_OUTPUT_LINES + 1;
-                                    state.output_lines.drain(..drop_n);
+                if let Some(first_msg) = maybe_build {
+                    let batch_start = tokio::time::Instant::now();
+                    let mut next_msg = Some(first_msg);
+                    let mut processed = 0usize;
+                    while let Some(msg) = next_msg.take() {
+                        processed += 1;
+                        match msg {
+                            AgentBuildMsg::Line { id, line } if active_agent_build_id == Some(id) => {
+                                if let Some(ActiveModal::AgentBuild(state)) = &mut app.modal {
+                                    if state.output_lines.len() >= MAX_AGENT_BUILD_OUTPUT_LINES {
+                                        let drop_n = state.output_lines.len() - MAX_AGENT_BUILD_OUTPUT_LINES + 1;
+                                        state.output_lines.drain(..drop_n);
+                                    }
+                                    state.output_lines.push(line);
+                                    dirty = true;
                                 }
-                                state.output_lines.push(line);
+                                if processed < MAX_STREAM_BATCH && batch_start.elapsed() < MAX_STREAM_BATCH_BUDGET {
+                                    next_msg = agent_build_rx.try_recv().ok();
+                                }
                             }
+                            AgentBuildMsg::Done { id, result: Ok(image) } if active_agent_build_id == Some(id) => {
+                                active_agent_build_id = None;
+                                agent_build_cancel_tx = None;
+                                let recipe = agent_build_recipe.take();
+                                if let Some(snap) = runtime_mgr.probe_snapshot.as_mut() {
+                                    snap.podman_installed = true;
+                                    snap.podman_images.insert(image);
+                                }
+                                if let Some(recipe) = recipe {
+                                    let preset = recipe.to_preset(
+                                        crate::config::AgentRuntime::Podman,
+                                        &runtime_mgr.container_build,
+                                    );
+                                    let _ = crate::acp::launcher::ensure_agent_dirs_exist(&preset);
+                                    let target_name = keys_modal::ensure_recipe_preset_registered(
+                                        recipe,
+                                        crate::config::AgentRuntime::Podman,
+                                        app,
+                                        runtime_mgr,
+                                    );
+                                    app.modal = None;
+                                    events::switch_agent_preset(
+                                        &target_name,
+                                        app,
+                                        runtime_mgr,
+                                        logger,
+                                        env,
+                                    )
+                                    .await;
+                                } else {
+                                    app.modal = None;
+                                }
+                                dirty = true;
+                                immediate_draw = true;
+                                items_dirty = true;
+                            }
+                            AgentBuildMsg::Done { id, result: Err(err) } if active_agent_build_id == Some(id) => {
+                                active_agent_build_id = None;
+                                agent_build_cancel_tx = None;
+                                agent_build_recipe = None;
+                                if err.contains("cancelled by user") {
+                                    app.push_notice("Agent container build cancelled.".to_string());
+                                    app.open_agent_picker();
+                                } else if let Some(ActiveModal::AgentBuild(state)) = &mut app.modal {
+                                    state.phase = AgentBuildPhase::Failed(err);
+                                } else {
+                                    app.push_notice(format!("Agent container build failed: {err}"));
+                                }
+                                dirty = true;
+                                immediate_draw = true;
+                                items_dirty = true;
+                            }
+                            AgentBuildMsg::Line { .. } | AgentBuildMsg::Done { .. } => {}
                         }
-                        AgentBuildMsg::Done { id, result: Ok(image) } if active_agent_build_id == Some(id) => {
-                            active_agent_build_id = None;
-                            agent_build_cancel_tx = None;
-                            let recipe = agent_build_recipe.take();
-                            if let Some(snap) = runtime_mgr.probe_snapshot.as_mut() {
-                                snap.podman_installed = true;
-                                snap.podman_images.insert(image);
-                            }
-                            if let Some(recipe) = recipe {
-                                let preset = recipe.to_preset(
-                                    crate::config::AgentRuntime::Podman,
-                                    &runtime_mgr.container_build,
-                                );
-                                let _ = crate::acp::launcher::ensure_agent_dirs_exist(&preset);
-                                let target_name = keys_modal::ensure_recipe_preset_registered(
-                                    recipe,
-                                    crate::config::AgentRuntime::Podman,
-                                    app,
-                                    runtime_mgr,
-                                );
-                                app.modal = None;
-                                events::switch_agent_preset(
-                                    &target_name,
-                                    app,
-                                    runtime_mgr,
-                                    logger,
-                                    env,
-                                )
-                                .await;
-                            } else {
-                                app.modal = None;
-                            }
-                        }
-                        AgentBuildMsg::Done { id, result: Err(err) } if active_agent_build_id == Some(id) => {
-                            active_agent_build_id = None;
-                            agent_build_cancel_tx = None;
-                            agent_build_recipe = None;
-                            if err.contains("cancelled by user") {
-                                app.push_notice("Agent container build cancelled.".to_string());
-                                app.open_agent_picker();
-                            } else if let Some(ActiveModal::AgentBuild(state)) = &mut app.modal {
-                                state.phase = AgentBuildPhase::Failed(err);
-                            } else {
-                                app.push_notice(format!("Agent container build failed: {err}"));
-                            }
-                        }
-                        AgentBuildMsg::Line { .. } | AgentBuildMsg::Done { .. } => {}
                     }
                 }
             }
             maybe_boot = boot_rx.recv() => {
                 if let Some(msg) = maybe_boot {
                     handle_runtime_boot_msg(msg, app, runtime_mgr, logger, env).await;
+                    dirty = true;
+                    immediate_draw = true;
+                    items_dirty = true;
                 }
             }
             maybe_pipe = pipe_rx.recv() => {
@@ -835,11 +1074,16 @@ async fn event_loop(
                 {
                     app.items.push(ChatItem::SystemNotice(msg.summary));
                     events::flush_unlogged_items(app, logger);
+                    dirty = true;
+                    immediate_draw = true;
+                    items_dirty = true;
                 }
             }
             maybe_err = sandbox_err_rx.recv() => {
                 if let Some(err) = maybe_err {
                     handle_sandbox_start_error(err, app);
+                    dirty = true;
+                    immediate_draw = true;
                 }
             }
             runtime_ev = recv_runtime_event(&mut runtime_mgr.state, app.modal.is_none()) => {
@@ -878,136 +1122,51 @@ async fn event_loop(
                                 ));
                             }
                         }
+                        dirty = true;
+                        immediate_draw = true;
+                        items_dirty = true;
                     }
-                    RuntimeChannelEvent::Acp(Some(ev)) => {
-                        if let AcpEvent::AgentExited { reason } = ev {
-                            events::handle_agent_exited(reason, app, runtime_mgr, logger, env)
-                                .await;
-                            continue;
-                        }
-                        if let AcpEvent::AuthFinished {
-                            attempt_id,
-                            method_id,
-                            result,
-                        } = ev
-                        {
-                            if !runtime_mgr.take_matching_auth_attempt(attempt_id) {
-                                tracing::debug!(
-                                    "Ignoring stale AuthFinished (attempt_id={attempt_id}, method={method_id})"
-                                );
-                                continue;
+                    RuntimeChannelEvent::Acp(Some(first_ev)) => {
+                        let batch_start = tokio::time::Instant::now();
+                        let mut next_ev = Some(first_ev);
+                        let mut processed = 0usize;
+                        while let Some(ev) = next_ev.take() {
+                            processed += 1;
+                            let can_batch = is_streaming_acp_event(&ev);
+                            let effect =
+                                process_acp_event_in_loop(app, runtime_mgr, logger, env, ev).await;
+                            dirty = true;
+                            if effect.immediate {
+                                immediate_draw = true;
                             }
-                            match result {
-                                Ok(()) => {
-                                    if matches!(app.modal, Some(ActiveModal::AuthDialog { .. })) {
-                                        app.modal = None;
-                                        app.promote_next_acp_modal();
-                                    }
-                                    app.items.push(ChatItem::SystemNotice(format!(
-                                        "Authenticated with '{}' ({}).",
-                                        app.agent_name,
-                                        sanitize_single_line(&method_id)
-                                    )));
-                                    actions::trigger_quota_refresh_if_supported(app, runtime_mgr);
-                                    if let Some(action) = runtime_mgr.pending_action.take() {
-                                        actions::run_pending_chat_action(
-                                            action,
-                                            app,
-                                            runtime_mgr,
-                                            logger,
-                                            env,
-                                        )
-                                        .await;
-                                    }
-                                }
-                                Err(err) => {
-                                    let clean = sanitize_single_line(&err);
-                                    if let Some(ActiveModal::AuthDialog {
-                                        in_progress,
-                                        error,
-                                        ..
-                                    }) = &mut app.modal
-                                    {
-                                        *in_progress = None;
-                                        *error = Some(clean);
-                                    } else {
-                                        runtime_mgr.pending_action = None;
-                                        app.items.push(ChatItem::SystemNotice(format!(
-                                            "Authentication failed: {clean}"
-                                        )));
-                                    }
-                                }
+                            if effect.items_mutated {
+                                items_dirty = true;
                             }
-                            continue;
-                        }
-                        let notify_body = match &ev {
-                            AcpEvent::PermissionRequest { .. } => Some("Permission required"),
-                            AcpEvent::ElicitationRequest { .. } => Some("Input required"),
-                            _ => None,
-                        };
-                        if let Some(body) = notify_body
-                            && !app.terminal_focused
-                        {
-                            terminal::emit_terminal_notification(app.notify_mode, "devacp", body);
-                        }
-                        let turn_elapsed = app.turn_started_at.map(|s| s.elapsed());
-                        let turn_finished = matches!(
-                            &ev,
-                            AcpEvent::TurnFinished { session_id, .. }
-                                if session_id.is_empty()
-                                    || app.session_id.is_empty()
-                                    || session_id == &app.session_id
-                        );
-                        let turn_completed_ok = matches!(
-                            &ev,
-                            AcpEvent::TurnFinished {
-                                session_id,
-                                result: Ok(outcome),
-                            } if outcome.stop_reason == "end_turn"
-                                && (session_id.is_empty()
-                                    || app.session_id.is_empty()
-                                    || session_id == &app.session_id)
-                        );
-                        events::handle_acp_event(app, ev, logger);
-                        if app.is_generating
-                            && app.loop_guard.mode == crate::loop_guard::LoopGuardMode::Cancel
-                            && let Some(warn) = app.loop_warning.clone()
-                        {
-                            let msg = format!(
-                                "Auto-cancelled turn due to repeated read-only tool loop ({}).",
-                                warn.trim()
-                            );
-                            cancel_active_turn(app, runtime_mgr, logger, msg);
-                        }
-                        if turn_finished {
-                            if !app.terminal_focused
-                                && turn_elapsed
-                                    .is_some_and(|d| d >= Duration::from_secs(10))
+                            if can_batch
+                                && !effect.immediate
+                                && processed < MAX_STREAM_BATCH
+                                && batch_start.elapsed() < MAX_STREAM_BATCH_BUDGET
                             {
-                                terminal::emit_terminal_notification(
-                                    app.notify_mode,
-                                    "devacp",
-                                    "Agent turn completed",
-                                );
-                            }
-                            runtime_mgr.finish_active_turn_checkpoint().await;
-                            runtime_mgr.sync_cockpit_status(app).await;
-                            if turn_completed_ok
-                                && !app.is_generating
-                                && !app.read_only
-                                && !app.queued_prompts.is_empty()
-                            {
-                                if app.modal.is_none() {
-                                    dispatch_next_queued_prompt(app, runtime_mgr, logger, env)
-                                        .await;
-                                } else {
-                                    app.deferred_queued_prompt_dispatch = true;
-                                }
+                                next_ev = runtime::try_recv_acp_event(&mut runtime_mgr.state);
                             }
                         }
                     }
-                    RuntimeChannelEvent::McpTool(ev) => {
-                        app.record_mcp_tool_event(ev);
+                    RuntimeChannelEvent::McpTool(first_ev) => {
+                        app.record_mcp_tool_event(first_ev);
+                        let batch_start = tokio::time::Instant::now();
+                        let mut processed = 1usize;
+                        while processed < MAX_STREAM_BATCH
+                            && batch_start.elapsed() < MAX_STREAM_BATCH_BUDGET
+                        {
+                            let Some(ev) = runtime::try_recv_mcp_tool_event(&mut runtime_mgr.state)
+                            else {
+                                break;
+                            };
+                            app.record_mcp_tool_event(ev);
+                            processed += 1;
+                        }
+                        dirty = true;
+                        items_dirty = true;
                     }
                     RuntimeChannelEvent::Acp(None) => {
                         events::handle_agent_exited(
@@ -1018,6 +1177,9 @@ async fn event_loop(
                             env,
                         )
                         .await;
+                        dirty = true;
+                        immediate_draw = true;
+                        items_dirty = true;
                     }
                 }
             }
@@ -1027,23 +1189,36 @@ async fn event_loop(
                         if key.kind != KeyEventKind::Release {
                             pending_ext_action =
                                 handle_key_event(app, runtime_mgr, key, logger, env).await;
+                            dirty = true;
+                            immediate_draw = true;
+                            items_dirty = true;
                         }
                     }
                     Some(Ok(Event::Mouse(mouse))) => {
                         handle_mouse_event(app, mouse, env.store);
+                        dirty = true;
+                        immediate_draw = true;
+                        items_dirty = true;
                     }
                     Some(Ok(Event::Paste(raw))) => {
                         handle_paste_event_with_runtime(app, Some(runtime_mgr), &raw);
+                        dirty = true;
+                        immediate_draw = true;
+                        items_dirty = true;
                     }
                     Some(Ok(Event::FocusGained)) => {
                         app.terminal_focused = true;
                         terminal.invalidate();
+                        dirty = true;
+                        immediate_draw = true;
                     }
                     Some(Ok(Event::FocusLost)) => {
                         app.terminal_focused = false;
                     }
                     Some(Ok(Event::Resize(_, _))) => {
                         terminal.invalidate();
+                        dirty = true;
+                        immediate_draw = true;
                     }
                     Some(Err(e)) => {
                         app.items.push(ChatItem::SystemNotice(format!("Terminal error: {e}")));
@@ -1081,11 +1256,9 @@ async fn event_loop(
             }
             runtime_mgr.sync_cockpit_status(app).await;
             term_events = EventStream::new();
-        }
-
-        // Cap ephemeral notices and evict oldest persisted items to bound memory growth.
-        if app.cap_ephemeral_items() > 0 || app.evict_oldest_persisted_items() > 0 {
-            app.transcript_cache.invalidate_all();
+            dirty = true;
+            immediate_draw = true;
+            items_dirty = true;
         }
     }
 

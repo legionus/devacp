@@ -938,6 +938,20 @@ pub(crate) enum RuntimeChannelEvent {
     McpTool(McpToolEvent),
 }
 
+pub(crate) fn try_recv_acp_event(state: &mut RuntimeState) -> Option<AcpEvent> {
+    let RuntimeState::Ready(rt) = state else {
+        return None;
+    };
+    rt.event_rx.try_recv().ok()
+}
+
+pub(crate) fn try_recv_mcp_tool_event(state: &mut RuntimeState) -> Option<McpToolEvent> {
+    let RuntimeState::Ready(rt) = state else {
+        return None;
+    };
+    rt.mcp_tool_rx.try_recv().ok()
+}
+
 pub(crate) async fn recv_runtime_event(
     state: &mut RuntimeState,
     allow_mcp_approval: bool,
