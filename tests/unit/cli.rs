@@ -416,8 +416,10 @@ agent mock-ollama {{\n\
     assert!(resolve_sandbox_log_dir(Some("nonexistent-sb-xyz")).is_err());
 
     // report_check_error logs stderr cleanly.
-    let stderr = Arc::new(tokio::sync::Mutex::new(vec!["detail".to_string()]));
-    let wrapped = report_check_error(anyhow!("boom"), &stderr).await;
+    let stderr = Arc::new(tokio::sync::Mutex::new(std::collections::VecDeque::from([
+        "detail".to_string(),
+    ])));
+    let wrapped = report_check_error(anyhow!("boom"), &stderr, Some(2)).await;
     assert_eq!(wrapped.to_string(), "boom");
 
     // Seed session and export.

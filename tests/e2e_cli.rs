@@ -327,7 +327,7 @@ fn ws_and_memory_cli_manage_worktrees_and_notes() {
 }
 
 #[test]
-#[ignore = "requires podman, opencode container image, and network access"]
+#[ignore = "requires podman and opencode container image"]
 fn podman_opencode_http_e2e_check() {
     let opencode_image = std::env::var("DEVACP_E2E_OPENCODE_IMAGE")
         .unwrap_or_else(|_| "ghcr.io/anomalyco/opencode:latest".to_string());
@@ -360,7 +360,11 @@ agent opencode {{
     set runtime = "podman"
     set image = "{opencode_image}"
     set command = "opencode"
-    args "acp"
+    args "--print-logs" "acp"
+    env OPENCODE_DISABLE_AUTOUPDATE = "1"
+    env OPENCODE_DISABLE_MODELS_FETCH = "1"
+    env OPENCODE_DISABLE_LSP_DOWNLOAD = "1"
+    env OPENCODE_DISABLE_DEFAULT_PLUGINS = "1"
 }}
 "#
         ),

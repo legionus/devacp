@@ -346,7 +346,11 @@ jobs:
           agent opencode-ci {
               set runtime = "podman"
               set image = "localhost/devacp-opencode:ci"
-              args "acp"
+              args "--print-logs" "acp"
+              env OPENCODE_DISABLE_AUTOUPDATE = "1"
+              env OPENCODE_DISABLE_MODELS_FETCH = "1"
+              env OPENCODE_DISABLE_LSP_DOWNLOAD = "1"
+              env OPENCODE_DISABLE_DEFAULT_PLUGINS = "1"
           }
           EOF
           timeout 240 env XDG_CONFIG_HOME=/tmp/devacp-ci-xdg ./target/debug/devacp check \

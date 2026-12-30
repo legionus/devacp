@@ -22,9 +22,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
-#[cfg(test)]
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
@@ -60,6 +58,7 @@ struct HttpMcpState {
     sse_progress_interval: Duration,
     body_read_timeout: Duration,
     in_flight: Arc<Semaphore>,
+    http_request_count: Arc<AtomicU64>,
     shutdown_rx: watch::Receiver<bool>,
 }
 
@@ -68,6 +67,7 @@ pub(crate) struct EmbeddedHttpMcp {
     pub url: String,
     bearer_token: String,
     call_count: Arc<AtomicU64>,
+    http_request_count: Arc<AtomicU64>,
     worker: Option<Arc<McpRepoWorker>>,
     edit_worker: Option<Arc<McpEditWorker>>,
     shutdown_tx: watch::Sender<bool>,
@@ -159,6 +159,7 @@ impl EmbeddedHttpMcp {
 
         let registry = Arc::new(ToolRegistry::with_tool_context(repo, tool_ctx));
         let call_count = registry.call_count_handle();
+        let http_request_count = Arc::new(AtomicU64::new(0));
         let worker = registry.worker_handle();
         let edit_worker = registry.edit_worker_handle();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -169,6 +170,7 @@ impl EmbeddedHttpMcp {
             sse_progress_interval: opts.sse_progress_interval,
             body_read_timeout: opts.body_read_timeout,
             in_flight: Arc::new(Semaphore::new(opts.max_concurrent_requests.max(1))),
+            http_request_count: Arc::clone(&http_request_count),
             shutdown_rx: shutdown_rx.clone(),
         };
 
@@ -196,6 +198,7 @@ impl EmbeddedHttpMcp {
             url,
             bearer_token,
             call_count,
+            http_request_count,
             worker,
             edit_worker,
             shutdown_tx,
@@ -214,6 +217,10 @@ impl EmbeddedHttpMcp {
     #[cfg(test)]
     pub(crate) fn call_count(&self) -> u64 {
         self.call_count.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn request_count(&self) -> u64 {
+        self.http_request_count.load(Ordering::Relaxed)
     }
 
     pub(crate) async fn shutdown(mut self) {
@@ -407,6 +414,7 @@ async fn handle_mcp_post(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
+    state.http_request_count.fetch_add(1, Ordering::Relaxed);
     if let Err(code) = verify_request_security(&headers, &state) {
         return code.into_response();
     }
@@ -495,6 +503,7 @@ async fn handle_mcp_post(
 }
 
 async fn handle_mcp_get(State(state): State<HttpMcpState>, headers: HeaderMap) -> Response {
+    state.http_request_count.fetch_add(1, Ordering::Relaxed);
     if let Err(code) = verify_request_security(&headers, &state) {
         return code.into_response();
     }
@@ -502,6 +511,7 @@ async fn handle_mcp_get(State(state): State<HttpMcpState>, headers: HeaderMap) -
 }
 
 async fn handle_mcp_delete(State(state): State<HttpMcpState>, headers: HeaderMap) -> Response {
+    state.http_request_count.fetch_add(1, Ordering::Relaxed);
     if let Err(code) = verify_request_security(&headers, &state) {
         return code.into_response();
     }

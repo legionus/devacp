@@ -1012,7 +1012,9 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
     let attached = booted.attached;
     let mut rx = booted.event_rx;
 
-    let stderr_lines = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+    let stderr_lines = Arc::new(tokio::sync::Mutex::new(
+        std::collections::VecDeque::<String>::new(),
+    ));
     let stderr_collector = Arc::clone(&stderr_lines);
     let stream_stderr = authenticate.is_some();
     let stderr_task = tokio::spawn(async move {
@@ -1025,9 +1027,7 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
                         eprintln!("[agent] {clean}");
                     }
                     let mut buf = stderr_collector.lock().await;
-                    if buf.len() < MAX_STDERR_LINES {
-                        buf.push(clean);
-                    }
+                    push_bounded_stderr_line(&mut buf, clean, MAX_STDERR_LINES);
                 }
             }
         }
@@ -1126,7 +1126,15 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
             Err(e) => Err(e),
         };
         if let Err(err) = auth_res {
-            let err = report_check_error(err, &stderr_lines).await;
+            let err = report_check_error(
+                err,
+                &stderr_lines,
+                attached
+                    .server
+                    .as_ref()
+                    .map(crate::mcp::http::EmbeddedHttpMcp::request_count),
+            )
+            .await;
             client.shutdown().await;
             if let Some(srv) = attached.server {
                 srv.shutdown().await;
@@ -1143,7 +1151,15 @@ async fn run_check(common: CommonAgentArgs, authenticate: Option<&str>) -> Resul
             Err(err) => {
                 let needs_auth_hint = authenticate.is_none()
                     && acp::types::is_auth_required_error(&err);
-                let err = report_check_error(err, &stderr_lines).await;
+                let err = report_check_error(
+                    err,
+                    &stderr_lines,
+                    attached
+                        .server
+                        .as_ref()
+                        .map(crate::mcp::http::EmbeddedHttpMcp::request_count),
+                )
+                .await;
                 if needs_auth_hint {
                     let all_terminal = !init.auth_methods.is_empty()
                         && init.auth_methods.iter().all(|m| m.kind.is_terminal());
@@ -2002,11 +2018,29 @@ async fn run_sandbox_cli(action: SandboxCommands) -> Result<()> {
     }
 }
 
+fn push_bounded_stderr_line(
+    buf: &mut std::collections::VecDeque<String>,
+    line: String,
+    cap: usize,
+) {
+    if cap == 0 {
+        return;
+    }
+    while buf.len() >= cap {
+        buf.pop_front();
+    }
+    buf.push_back(line);
+}
+
 async fn report_check_error(
     err: anyhow::Error,
-    stderr_lines: &Arc<tokio::sync::Mutex<Vec<String>>>,
+    stderr_lines: &Arc<tokio::sync::Mutex<std::collections::VecDeque<String>>>,
+    http_mcp_requests: Option<u64>,
 ) -> anyhow::Error {
     tokio::time::sleep(Duration::from_millis(50)).await;
+    if let Some(reqs) = http_mcp_requests {
+        eprintln!("Embedded MCP    : {reqs} HTTP request(s) received");
+    }
     let lines = stderr_lines.lock().await;
     if !lines.is_empty() {
         eprintln!("Agent stderr:");
