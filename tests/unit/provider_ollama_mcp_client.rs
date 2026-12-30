@@ -349,3 +349,71 @@ async fn sse_call_tool_completes_when_cancel_sender_is_dropped() {
     assert_eq!(out.text, "delayed sse ok");
     assert!(!out.is_error);
 }
+
+#[tokio::test]
+async fn mcp_client_rejects_oversized_non_sse_body_and_sse_event() {
+    let app = Router::new().route(
+        "/mcp",
+        post(|body: String| async move {
+            let req: Value = serde_json::from_str(&body).unwrap();
+            let name = req
+                .get("params")
+                .and_then(|p| p.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if name == "big_sse" {
+                let raw = futures_util::stream::unfold(0u8, move |step| {
+                    let c = "s".repeat(MAX_SSE_EVENT_BYTES / 2 + 1024);
+                    async move {
+                        match step {
+                            0 | 1 => Some((Ok::<_, Infallible>(format!("data: {c}\n")), step + 1)),
+                            2 => Some((Ok("\n".to_string()), 3)),
+                            _ => None,
+                        }
+                    }
+                });
+                Response::builder()
+                    .header(CONTENT_TYPE, "text/event-stream")
+                    .body(axum::body::Body::from_stream(raw))
+                    .unwrap()
+            } else {
+                let big = "b".repeat(MAX_MCP_RESPONSE_BYTES + 128);
+                Response::builder()
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(axum::body::Body::from(big))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = McpHttpClient::new(
+        "cap-mcp".to_string(),
+        format!("http://{addr}/mcp"),
+        Vec::new(),
+    )
+    .unwrap();
+    let (_tx, rx) = watch::channel(false);
+
+    let err_json = client
+        .call_tool("big_json", json!({}), rx.clone())
+        .await
+        .unwrap_err();
+    match err_json {
+        McpCallError::Other(e) => assert!(e.to_string().contains("exceeded"), "got: {e}"),
+        McpCallError::Cancelled => panic!("unexpected cancel"),
+    }
+
+    let err_sse = client
+        .call_tool("big_sse", json!({}), rx)
+        .await
+        .unwrap_err();
+    match err_sse {
+        McpCallError::Other(e) => assert!(e.to_string().contains("SSE event exceeded"), "got: {e}"),
+        McpCallError::Cancelled => panic!("unexpected cancel"),
+    }
+}

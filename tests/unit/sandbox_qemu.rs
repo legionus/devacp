@@ -829,3 +829,19 @@ fn render_cloud_init_supports_linux_plan9_and_freebsd_nuageinit() {
     assert!(!bsd.contains("growpart:"));
     assert!(!bsd.contains(ROOT_SSHD_DROPIN_PATH));
 }
+
+#[test]
+fn read_console_tail_seeks_to_last_max_bytes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("console.log");
+    let mut content = "H".repeat(4096);
+    content.push_str("TAIL_MARKER");
+    std::fs::write(&log, &content).unwrap();
+
+    let tail = read_console_tail(&log, 11);
+    assert_eq!(tail, "TAIL_MARKER");
+
+    let short = tmp.path().join("short.log");
+    std::fs::write(&short, "  hi  \n").unwrap();
+    assert_eq!(read_console_tail(&short, 64), "hi");
+}

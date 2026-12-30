@@ -4386,3 +4386,40 @@ fn history_buffers_enforce_ring_and_entry_caps() {
     }
     assert_eq!(app.pipe_history.len(), MAX_PIPE_HISTORY);
 }
+
+#[test]
+fn unified_and_write_diffs_cap_preview_lines_while_keeping_exact_counts() {
+    use crate::tool_display::{
+        DiffPreviewLine, MAX_DISPLAY_DIFF_LINES, build_unified_diff, build_write_file_diff,
+    };
+
+    let mut write_content = String::new();
+    for i in 0..250 {
+        use std::fmt::Write as _;
+        let _ = writeln!(write_content, "line-{i}");
+    }
+    let (stats, write_lines) = build_write_file_diff(&write_content);
+    assert!(stats.starts_with("(+250 lines,"), "stats: {stats}");
+    assert_eq!(write_lines.len(), MAX_DISPLAY_DIFF_LINES + 1);
+    assert!(matches!(
+        write_lines.last(),
+        Some(DiffPreviewLine::Hunk(s)) if s.contains("+50 more lines truncated")
+    ));
+
+    let mut patch = String::from(
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,240 @@\n-old\n",
+    );
+    for i in 0..240 {
+        use std::fmt::Write as _;
+        let _ = writeln!(patch, "+new-{i}");
+    }
+    let (file_count, added, removed, diff_lines) = build_unified_diff(&patch);
+    assert_eq!(file_count, 1);
+    assert_eq!(added, 240);
+    assert_eq!(removed, 1);
+    assert_eq!(diff_lines.len(), MAX_DISPLAY_DIFF_LINES + 1);
+    assert!(matches!(
+        diff_lines.last(),
+        Some(DiffPreviewLine::Hunk(s)) if s.contains("+42 more lines truncated")
+    ));
+}

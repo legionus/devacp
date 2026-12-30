@@ -461,3 +461,16 @@ async fn chat_stream_completes_when_cancel_sender_is_dropped() {
     assert!(!turn.cancelled);
     assert_eq!(turn.content, "hello world");
 }
+
+#[test]
+fn apply_delta_caps_content_and_thinking_on_utf8_boundary() {
+    let mut res = OllamaTurnResult::default();
+    let near_cap = "x".repeat(MAX_ACCUMULATED_TEXT_BYTES - 2);
+    apply_delta(&StreamDelta::Text(near_cap.clone()), &mut res);
+    apply_delta(&StreamDelta::Text("😀extra".to_string()), &mut res);
+    assert_eq!(res.content.len(), MAX_ACCUMULATED_TEXT_BYTES - 2);
+
+    apply_delta(&StreamDelta::Thinking(near_cap), &mut res);
+    apply_delta(&StreamDelta::Thinking("😀extra".to_string()), &mut res);
+    assert_eq!(res.thinking.len(), MAX_ACCUMULATED_TEXT_BYTES - 2);
+}

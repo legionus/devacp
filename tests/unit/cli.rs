@@ -559,3 +559,31 @@ fn read_new_log_bytes_holds_back_incomplete_utf8_tail_until_complete() {
     assert_eq!(read_new_log_bytes(&log, &mut offset), Some("😀".into()));
     assert_eq!(offset, 4);
 }
+
+#[test]
+fn stream_new_log_bytes_streams_multi_chunk_utf8_and_resets_on_truncate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("stream.log");
+    let mut payload = vec![b'a'; 8190];
+    payload.extend_from_slice("😀\n".as_bytes());
+    payload.extend_from_slice(b"tail\n");
+    std::fs::write(&log, &payload).unwrap();
+
+    let mut offset = 0u64;
+    let mut out = Vec::new();
+    let res = stream_new_log_bytes(&log, &mut offset, &mut out, Some("==> hdr <==\n"));
+    assert!(res.wrote_any);
+    assert!(res.ended_with_newline);
+    assert_eq!(offset, payload.len() as u64);
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.starts_with("==> hdr <==\n"));
+    assert!(text.contains("😀\ntail\n"));
+
+    std::fs::write(&log, b"reset").unwrap();
+    let mut out2 = Vec::new();
+    let res2 = stream_new_log_bytes(&log, &mut offset, &mut out2, None);
+    assert!(res2.wrote_any);
+    assert!(!res2.ended_with_newline);
+    assert_eq!(offset, 5);
+    assert_eq!(String::from_utf8(out2).unwrap(), "reset");
+}
