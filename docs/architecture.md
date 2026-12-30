@@ -50,7 +50,7 @@ Three orthogonal layers never leak into each other:
 Key invariants:
 
 - **No background daemon:** MCP server, agent process/container, and build sandbox live and shut down with the foreground `devacp` process (`SIGINT`/`SIGTERM`).
-- **Isolated read-only MCP tools (mandatory Podman):** unattended read-only tools (`repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`, `skill`) always run inside a dedicated `--network=none --read-only --cap-drop=ALL --pids-limit=64` Podman worker container (fail-closed, no host fallback; see [MCP Server & Tools](mcp.md#isolated-read-only-worker-mandatory-podman)). Mutating tools and sandbox jobs stay behind TUI approval.
+- **Isolated read-only MCP tools (mandatory Podman):** unattended read-only tools (`repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`, `skill`) always run inside a dedicated `--network=none --read-only --read-only-tmpfs=false --cap-drop=ALL --security-opt=no-new-privileges --security-opt=proc-opts=subset=pid --security-opt=mask=/sys --pids-limit=64` Podman worker container (fail-closed, no host fallback; see [MCP Server & Tools](mcp.md#isolated-read-only-worker-mandatory-podman)). Mutating tools and sandbox jobs stay behind TUI approval.
 - **No source tree in agent runtime:** Podman and SSH agents get an empty `--tmpfs` over their working directory (Podman) and access files exclusively through token-efficient MCP tools.
 - **Untrusted-agent threat model:** Path/symlink containment, `.git/` isolation, argument-injection defense, terminal escape/BiDi sanitization (`src/sanitize.rs`), bounded I/O (`src/io_util.rs`), `#![forbid(unsafe_code)]`, and no auto-approved permissions in code.
 
@@ -67,13 +67,14 @@ Mandatory containment for the unattended read-only tool surface: those calls (`r
 
 ```text
   devacp (host TUI) ── NDJSON stdio ──► MCP worker container (`podman --rm -i`)
-                                          • --network=none --read-only
+                                          • --network=none --read-only --read-only-tmpfs=false
                                           • --cap-drop=ALL --security-opt=no-new-privileges
-                                          • --pids-limit=64; tmpfs /tmp; no host keys
+                                          • --security-opt=proc-opts=subset=pid --security-opt=mask=/sys
+                                          • --pids-limit=64; bounded tmpfs /tmp; no host keys
                                           • mounts only devacp binary + repo/refs/skills (all :ro)
 ```
 
-Startup is fail-closed: if `podman` is missing, the worker image cannot be built or started, or the startup `git` readiness check fails, MCP startup returns an error instead of falling back to in-process host execution. Configure an optional prebuilt image with `mcp_isolate_image`. Only the read-only surface runs in this `:ro` worker. In `edit` mode, `repo_edit` runs in a **separate** `--network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=64` Podman container (`devacp mcp-serve --edit-worker`) mounting only the `devacp` binary (`:ro`), `/work:rw`, and `/work/.git:ro`; `prepare` runs before the TUI approval prompt, the host captures the git checkpoint on approval, and `apply` runs inside the edit worker. Both workers are supervised via `ProcessWatcher` and `PodmanContainerWatcher` with automatic restart under `RestartBudget` (2 restarts per 30s window); an interrupted in-flight `apply` is never replayed automatically. `git_commit`, `sandbox_exec`, and `sandbox_job` stay behind per-action TUI approval.
+Startup is fail-closed: if `podman` is missing, the worker image cannot be built or started, or the startup `git` readiness check fails, MCP startup returns an error instead of falling back to in-process host execution. Configure an optional prebuilt image with `mcp_isolate_image`. Only the read-only surface runs in this `:ro` worker. In `edit` mode, `repo_edit` runs in a **separate** `--network=none --read-only --read-only-tmpfs=false --cap-drop=ALL --security-opt=no-new-privileges --security-opt=proc-opts=subset=pid --security-opt=mask=/sys --pids-limit=64` Podman container (`devacp mcp-serve --edit-worker`) mounting only the `devacp` binary (`:ro`) and `/work:rw`, with no `/tmp` tmpfs and `/work/.git` masked behind an empty read-only `tmpfs` (or `/dev/null:ro` for linked worktrees, rejecting symlinked `.git`); `prepare` runs before the TUI approval prompt, the host captures the git checkpoint on approval, and `apply` runs inside the edit worker. Both workers are supervised via `ProcessWatcher` and `PodmanContainerWatcher` with automatic restart under `RestartBudget` (2 restarts per 30s window); an interrupted in-flight `apply` is never replayed automatically. `git_commit`, `sandbox_exec`, and `sandbox_job` stay behind per-action TUI approval.
 
 Full protocol, output format, tool table, and loop-guard details: [MCP Server & Tools](mcp.md).
 

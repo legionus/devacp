@@ -302,7 +302,6 @@ fn build_edit_worker_podman_args_enforces_rw_work_and_ro_git_protection() {
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
         "--pids-limit=64",
-        "HOME=/tmp",
         "DEVACP_MCP_WORKER=1",
         "--edit-worker",
     ] {
@@ -317,16 +316,21 @@ fn build_edit_worker_podman_args_enforces_rw_work_and_ro_git_protection() {
         fake_exe.path().display()
     );
     let work_mount = format!("{}:{WORKER_WORKDIR}:rw", repo.root.display());
-    let git_mount = format!(
-        "{}:{WORKER_WORKDIR}/.git:ro",
-        repo.root.join(".git").display()
-    );
-    for mount in [&exe_mount, &work_mount, &git_mount] {
+    for mount in [&exe_mount, &work_mount] {
         assert!(
             args.windows(2).any(|w| w == ["-v", mount]),
             "missing mount {mount}: {args:?}"
         );
     }
+    assert!(
+        args.windows(2).any(|w| {
+            w == [
+                "--tmpfs",
+                "/work/.git:ro,noexec,nosuid,notmpcopyup,size=1m,mode=0555",
+            ]
+        }),
+        "missing masked /work/.git tmpfs: {args:?}"
+    );
     assert!(
         !args.iter().any(|a| a.contains("/refs")
             || a.contains("/skills")
@@ -335,7 +339,7 @@ fn build_edit_worker_podman_args_enforces_rw_work_and_ro_git_protection() {
         "unexpected extra mount in edit worker args: {args:?}"
     );
 
-    // Linked worktree (`.git` is a regular file) mounts the `.git` file read-only
+    // Linked worktree (`.git` is a regular file) masks `.git` with `/dev/null:ro`
     // and never mounts the common `.git` directory.
     let wt_parent = tempfile::tempdir().unwrap();
     let wt_path = wt_parent.path().join("wt-edit");
@@ -359,15 +363,13 @@ fn build_edit_worker_podman_args_enforces_rw_work_and_ro_git_protection() {
         repo: &wt_repo,
     })
     .unwrap();
-    let wt_git_file_mount = format!(
-        "{}:{WORKER_WORKDIR}/.git:ro",
-        wt_repo.root.join(".git").display()
-    );
     let common_git = wt_repo.common_root.as_deref().unwrap().join(".git");
     let common_git_mount = format!("{}:{}:ro", common_git.display(), common_git.display());
     assert!(
-        wt_args.windows(2).any(|w| w == ["-v", &wt_git_file_mount]),
-        "missing worktree .git file mount: {wt_args:?}"
+        wt_args
+            .windows(2)
+            .any(|w| w == ["-v", "/dev/null:/work/.git:ro"]),
+        "missing worktree .git /dev/null mask: {wt_args:?}"
     );
     assert!(
         !wt_args.windows(2).any(|w| w == ["-v", &common_git_mount]),

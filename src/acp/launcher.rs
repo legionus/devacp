@@ -310,6 +310,25 @@ fn append_podman_env_and_image_args(
     args.extend(run_args.iter().cloned());
 }
 
+fn build_podman_agent_base_args(
+    tty_flag: &str,
+    container_name: &str,
+    network: Option<&str>,
+) -> Vec<String> {
+    vec![
+        "run".to_string(),
+        tty_flag.to_string(),
+        "--rm".to_string(),
+        "--init".to_string(),
+        "--cap-drop=ALL".to_string(),
+        "--security-opt=no-new-privileges".to_string(),
+        "--name".to_string(),
+        container_name.to_string(),
+        "--network".to_string(),
+        effective_podman_network(network).to_string(),
+    ]
+}
+
 pub(crate) fn build_podman_launch_spec(
     agent_label: &str,
     preset: &AgentPreset,
@@ -324,21 +343,12 @@ pub(crate) fn build_podman_launch_spec(
 
     let container_name = format!("devacp-agent-{}", Uuid::new_v4());
 
-    let mut args = vec![
-        "run".to_string(),
-        "-i".to_string(),
-        "--rm".to_string(),
-        "--init".to_string(),
-        "--name".to_string(),
-        container_name.clone(),
-        "--tmpfs".to_string(),
-        format!(
-            "{}:rw,noexec,nosuid,notmpcopyup,size=16m,mode=1777",
-            repo_root.display()
-        ),
-        "--network".to_string(),
-        effective_podman_network(preset.network.as_deref()).to_string(),
-    ];
+    let mut args = build_podman_agent_base_args("-i", &container_name, preset.network.as_deref());
+    args.push("--tmpfs".to_string());
+    args.push(format!(
+        "{}:rw,noexec,nosuid,notmpcopyup,size=16m,mode=1777",
+        repo_root.display()
+    ));
 
     append_podman_agent_dirs(&mut args, preset, home_dir, false)?;
     append_podman_env_and_image_args(&mut args, preset, image, &preset.args);
@@ -364,16 +374,7 @@ pub(crate) fn build_podman_login_spec(
         .ok_or_else(|| anyhow!("Podman agent '{agent_label}' requires an image"))?;
 
     let container_name = format!("devacp-login-{}", Uuid::new_v4());
-    let mut args = vec![
-        "run".to_string(),
-        "-it".to_string(),
-        "--rm".to_string(),
-        "--init".to_string(),
-        "--name".to_string(),
-        container_name,
-        "--network".to_string(),
-        effective_podman_network(preset.network.as_deref()).to_string(),
-    ];
+    let mut args = build_podman_agent_base_args("-it", &container_name, preset.network.as_deref());
 
     // Mount all dirs `:rw` during interactive login so credentials persist
     // even if normal ACP runs mount some paths `:ro`.

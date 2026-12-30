@@ -3,9 +3,12 @@
 //! Optional Podman-isolated read-only MCP worker for repository, git, and skill tools.
 //!
 //! Proxies `repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`,
-//! and `skill` calls over bounded NDJSON stdio into a `--network=none --read-only`
+//! and `skill` calls over bounded NDJSON stdio into a `--network=none --read-only
+//! --read-only-tmpfs=false --cap-drop=ALL --security-opt=no-new-privileges
+//! --security-opt=proc-opts=subset=pid --security-opt=mask=/sys --pids-limit=64`
 //! Podman container mounting only the host `devacp` binary, `/work:ro`, `/refs/<name>:ro`,
-//! and `/skills:ro` (with zero `$HOME`, `~/.ssh`, `~/.gnupg`, or network access).
+//! `/skills:ro`, and a bounded `/tmp` tmpfs (with zero `$HOME`, `~/.ssh`, `~/.gnupg`,
+//! or network access).
 
 use crate::agents::build_config::AgentBuildConfig;
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
@@ -140,13 +143,12 @@ fn append_common_podman_isolation_args(args: &mut Vec<String>, container_name: &
         container_name.to_string(),
         "--network=none".to_string(),
         "--read-only".to_string(),
+        "--read-only-tmpfs=false".to_string(),
         "--cap-drop=ALL".to_string(),
         "--security-opt=no-new-privileges".to_string(),
+        "--security-opt=proc-opts=subset=pid".to_string(),
+        "--security-opt=mask=/sys".to_string(),
         "--pids-limit=64".to_string(),
-        "--tmpfs".to_string(),
-        "/tmp:rw,noexec,nosuid,size=16m".to_string(),
-        "-e".to_string(),
-        "HOME=/tmp".to_string(),
         "-e".to_string(),
         "DEVACP_MCP_WORKER=1".to_string(),
     ]);
@@ -162,6 +164,10 @@ pub(crate) fn build_worker_podman_args(spec: &WorkerPodmanSpec<'_>) -> Result<Ve
     let mut args = Vec::new();
     append_common_podman_isolation_args(&mut args, spec.container_name);
     args.extend([
+        "--tmpfs".to_string(),
+        "/tmp:rw,noexec,nosuid,size=16m".to_string(),
+        "-e".to_string(),
+        "HOME=/tmp".to_string(),
         "-e".to_string(),
         "GIT_OPTIONAL_LOCKS=0".to_string(),
         "-e".to_string(),
@@ -253,9 +259,10 @@ pub(crate) struct EditWorkerPodmanSpec<'a> {
 
 /// Build `podman run ...` arguments for an isolated RW MCP edit-worker container.
 ///
-/// Mounts only the `devacp` binary (`:ro`), `/work:rw`, and `/work/.git:ro`
-/// (rejecting symlinked `.git`), with no network, no `$HOME`, no `/refs`, and
-/// no `/skills`.
+/// Mounts only the `devacp` binary (`:ro`) and `/work:rw`, with `/work/.git`
+/// masked behind an empty read-only `tmpfs` (or `/dev/null:ro` for linked
+/// worktrees, rejecting symlinked `.git`), no `/tmp` tmpfs, no network, no
+/// `$HOME`, no `/refs`, and no `/skills`.
 pub(crate) fn build_edit_worker_podman_args(
     spec: &EditWorkerPodmanSpec<'_>,
 ) -> Result<Vec<String>> {
@@ -275,7 +282,7 @@ pub(crate) fn build_edit_worker_podman_args(
         "-v".to_string(),
         format!("{}:{WORKER_WORKDIR}:rw", spec.repo.root.display()),
     ]);
-    crate::sandbox::podman::append_git_ro_mount(&mut args, spec.repo, WORKER_WORKDIR)?;
+    crate::sandbox::podman::append_git_mask_mount(&mut args, spec.repo, WORKER_WORKDIR)?;
     args.extend([
         "-w".to_string(),
         WORKER_WORKDIR.to_string(),
@@ -1046,7 +1053,7 @@ impl McpEditWorker {
     }
 
     /// Spawn an isolated RW Podman edit-worker container mounting `/work:rw`
-    /// and `/work/.git:ro`.
+    /// with `/work/.git` masked (read-only empty `tmpfs` or `/dev/null:ro`).
     pub(crate) async fn spawn_with_image(image: &str, repo: &RepoContext) -> Result<Arc<Self>> {
         let host_exe =
             std::env::current_exe().context("Cannot resolve current devacp executable path")?;

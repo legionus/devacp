@@ -6,7 +6,7 @@ Agent presets are declared with `agent <name> { ... }` blocks in `devacprc` or f
 
 | Runtime | Isolation | MCP Transport | Default Network | Auth `dirs` | `skill-dirs` Masking | Login (`login-args`) |
 | --- | --- | --- | --- | --- | --- | --- |
-| `podman` | Ephemeral `--rm` container, empty `--tmpfs` over repo root | HTTP only | `host` (set `bridge` to isolate) | Mounted (`--ro` supported); created if missing | Overlaid with RO empty `--tmpfs` (not during login) | `podman run -it --rm` with all `dirs` mounted `:rw` |
+| `podman` | Ephemeral `--rm` container (`--cap-drop=ALL --security-opt=no-new-privileges`), empty `--tmpfs` over repo root | HTTP only | `host` (set `bridge` to isolate) | Mounted (`--ro` supported); created if missing | Overlaid with RO empty `--tmpfs` (not during login) | `podman run -it --rm --cap-drop=ALL --security-opt=no-new-privileges` with all `dirs` mounted `:rw` |
 | `ssh` | Remote process over SSH | HTTP via `ssh -R` loopback forward | Remote host | Ignored (warns) | Ignored (warns) | Runs via SSH |
 | `ollama` | Local `devacp-provider-ollama` companion binary | HTTP | Talks to `url` | Ignored (warns) | Ignored (warns) | Not used |
 
