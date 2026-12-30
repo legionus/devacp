@@ -4892,3 +4892,146 @@ fn cursor_char_at_click_accounts_for_soft_wrap_wide_chars_and_tabs() {
     // Tab (width 4): clicking at col 5 lands on 'b' (char index 2).
     assert_eq!(cursor_char_at_click("\tabc", 10, 0, 0, 5), 2);
 }
+
+#[test]
+fn needs_animation_tick_activates_only_for_live_animations() {
+    use crate::acp::types::{PermissionRequest, PermissionToolCall};
+    use crate::tui::app::{ActiveModal, AgentBuildModalState, AgentBuildPhase};
+
+    let (_tmp, _store, mut app, _runtime_mgr, _logger, _boot_rx) =
+        test_runtime_and_app(MessageFormat::Markdown);
+
+    assert!(!super::needs_animation_tick(&app));
+
+    app.is_generating = true;
+    assert!(super::needs_animation_tick(&app));
+    app.is_generating = false;
+
+    app.modal = Some(ActiveModal::AuthDialog {
+        methods: Vec::new(),
+        selected: 0,
+        has_terminal_login: false,
+        in_progress: None,
+        auth_url: None,
+        output_lines: Vec::new(),
+        error: None,
+        empty_message: None,
+        scroll: 0,
+    });
+    assert!(!super::needs_animation_tick(&app));
+
+    app.modal = Some(ActiveModal::AuthDialog {
+        methods: Vec::new(),
+        selected: 0,
+        has_terminal_login: false,
+        in_progress: Some("oauth".into()),
+        auth_url: None,
+        output_lines: Vec::new(),
+        error: None,
+        empty_message: None,
+        scroll: 0,
+    });
+    assert!(super::needs_animation_tick(&app));
+
+    app.modal = Some(ActiveModal::AgentBuild(AgentBuildModalState {
+        recipe_id: "test",
+        preset_name: "test".into(),
+        image: "localhost/test:latest".into(),
+        containerfile_source: "Containerfile".into(),
+        upgrade: false,
+        phase: AgentBuildPhase::Building,
+        log_path: std::path::PathBuf::from("/tmp/build.log"),
+        output_lines: Vec::new(),
+        scroll: 0,
+    }));
+    assert!(super::needs_animation_tick(&app));
+
+    app.modal = Some(ActiveModal::AgentBuild(AgentBuildModalState {
+        recipe_id: "test",
+        preset_name: "test".into(),
+        image: "localhost/test:latest".into(),
+        containerfile_source: "Containerfile".into(),
+        upgrade: false,
+        phase: AgentBuildPhase::Failed("boom".into()),
+        log_path: std::path::PathBuf::from("/tmp/build.log"),
+        output_lines: Vec::new(),
+        scroll: 0,
+    }));
+    assert!(!super::needs_animation_tick(&app));
+
+    let (perm_tx, _perm_rx) = tokio::sync::oneshot::channel();
+    app.modal = Some(ActiveModal::Permission {
+        req: PermissionRequest {
+            session_id: None,
+            tool_call: PermissionToolCall::default(),
+            options: Vec::new(),
+        },
+        reply: Some(perm_tx),
+        selected: 0,
+        scroll: 0,
+        reason_input: None,
+        is_acp: false,
+    });
+    assert!(super::needs_animation_tick(&app));
+
+    let (el_tx, _el_rx) = tokio::sync::oneshot::channel();
+    app.modal = Some(ActiveModal::Elicitation(Box::new(
+        crate::tui::app::ElicitationModalState::from_request(
+            crate::acp::elicitation::ElicitationRequest {
+                session_id: Some("s-1".into()),
+                tool_call_id: None,
+                request_id: None,
+                message: "Open link".into(),
+                mode: crate::acp::elicitation::ElicitationMode::Url {
+                    elicitation_id: "el-1".into(),
+                    url: "https://example.com".into(),
+                    host_display: "example.com".into(),
+                },
+            },
+            el_tx,
+        ),
+    )));
+    assert!(super::needs_animation_tick(&app));
+
+    app.modal = Some(ActiveModal::Help);
+    assert!(!super::needs_animation_tick(&app));
+}
+
+#[test]
+fn is_streaming_acp_event_classifies_streaming_vs_immediate_events() {
+    use crate::acp::types::{AcpEvent, QuotaSnapshot, SessionUpdate};
+
+    assert!(super::is_streaming_acp_event(&AcpEvent::SessionUpdate {
+        session_id: None,
+        update: SessionUpdate::AgentMessageChunk("hi".into()),
+    }));
+    assert!(super::is_streaming_acp_event(&AcpEvent::StderrLine(
+        "log line".into()
+    )));
+    assert!(super::is_streaming_acp_event(&AcpEvent::RateLimitUpdate(
+        Vec::new()
+    )));
+    assert!(super::is_streaming_acp_event(&AcpEvent::QuotaStatusUpdate(
+        QuotaSnapshot { pools: Vec::new() }
+    )));
+
+    assert!(!super::is_streaming_acp_event(&AcpEvent::TurnFinished {
+        session_id: "s-1".into(),
+        result: Err("err".into()),
+    }));
+    assert!(!super::is_streaming_acp_event(&AcpEvent::AgentExited {
+        reason: None,
+    }));
+    assert!(!super::is_streaming_acp_event(&AcpEvent::AuthFinished {
+        attempt_id: 1,
+        method_id: "m".into(),
+        result: Ok(()),
+    }));
+}
+
+#[test]
+fn try_recv_runtime_helpers_return_none_when_not_ready() {
+    let mut state = super::RuntimeState::Idle;
+    assert!(super::runtime::try_recv_acp_event(&mut state).is_none());
+    assert!(super::runtime::try_recv_mcp_tool_event(&mut state).is_none());
+}
