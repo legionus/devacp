@@ -965,6 +965,55 @@ pub(crate) struct AppState {
 const MAX_HIDDEN_JOB_STATUS_CALLS: usize = 64;
 const MAX_TRACKED_HASHES: usize = 128;
 const MAX_COUNTED_LOOP_IDS: usize = 256;
+pub(crate) const MAX_STREAMING_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
+const STREAMING_TRUNCATION_MARKER: &str = "\n… [message truncated at 2 MiB limit]";
+pub(crate) const MAX_RESIDENT_ITEMS: usize = 2000;
+const MAX_INPUT_HISTORY: usize = 200;
+const MAX_INPUT_HISTORY_ENTRY_BYTES: usize = 16 * 1024;
+const MAX_COMMAND_HISTORY: usize = 200;
+const MAX_PIPE_HISTORY: usize = 200;
+const MAX_ACP_DIFF_FILES: usize = 16;
+const MAX_ACP_DIFF_LINES: usize = 200;
+
+fn push_bounded_history(history: &mut Vec<String>, entry: String, max_entries: usize) {
+    if entry.is_empty() || history.last() == Some(&entry) {
+        return;
+    }
+    if history.len() >= max_entries {
+        let drop_n = history.len() + 1 - max_entries;
+        history.drain(..drop_n);
+    }
+    history.push(entry);
+}
+
+fn append_bounded_stream(buf: &mut String, chunk: &str) -> bool {
+    if buf.len() >= MAX_STREAMING_MESSAGE_BYTES {
+        if !buf.ends_with(STREAMING_TRUNCATION_MARKER) {
+            buf.push_str(STREAMING_TRUNCATION_MARKER);
+            return true;
+        }
+        return false;
+    }
+    let remaining = MAX_STREAMING_MESSAGE_BYTES - buf.len();
+    if chunk.len() <= remaining {
+        buf.push_str(chunk);
+    } else {
+        buf.push_str(crate::util::truncate_utf8_bytes(chunk, remaining));
+        buf.push_str(STREAMING_TRUNCATION_MARKER);
+    }
+    true
+}
+
+fn clamp_stream_text(text: String) -> String {
+    if text.len() <= MAX_STREAMING_MESSAGE_BYTES {
+        text
+    } else {
+        format!(
+            "{}{STREAMING_TRUNCATION_MARKER}",
+            crate::util::truncate_utf8_bytes(&text, MAX_STREAMING_MESSAGE_BYTES)
+        )
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct AppliedConfigOptions {
@@ -2370,9 +2419,11 @@ impl AppState {
         self.history_idx = None;
         self.slash_popup = None;
         self.file_popup = None;
-        let trimmed = expanded.trim().to_string();
-        if !trimmed.is_empty() && self.input_history.last() != Some(&trimmed) {
-            self.input_history.push(trimmed);
+        let trimmed = expanded.trim();
+        if !trimmed.is_empty() {
+            let entry = crate::util::truncate_utf8_bytes(trimmed, MAX_INPUT_HISTORY_ENTRY_BYTES)
+                .to_string();
+            push_bounded_history(&mut self.input_history, entry, MAX_INPUT_HISTORY);
         }
         expanded
     }
@@ -2645,8 +2696,12 @@ impl AppState {
 
     pub(crate) fn record_command_history(&mut self, cmd: &str) {
         let trimmed = cmd.trim();
-        if !trimmed.is_empty() && self.command_history.last().map(String::as_str) != Some(trimmed) {
-            self.command_history.push(trimmed.to_string());
+        if !trimmed.is_empty() {
+            push_bounded_history(
+                &mut self.command_history,
+                trimmed.to_string(),
+                MAX_COMMAND_HISTORY,
+            );
         }
     }
 
@@ -3065,8 +3120,12 @@ impl AppState {
 
     pub(crate) fn record_pipe_history(&mut self, cmd: &str) {
         let trimmed = cmd.trim();
-        if !trimmed.is_empty() && self.pipe_history.last().map(String::as_str) != Some(trimmed) {
-            self.pipe_history.push(trimmed.to_string());
+        if !trimmed.is_empty() {
+            push_bounded_history(
+                &mut self.pipe_history,
+                trimmed.to_string(),
+                MAX_PIPE_HISTORY,
+            );
         }
     }
 
@@ -3188,6 +3247,60 @@ impl AppState {
             self.selected_message_key = Some(-((sel - removed_before) as i64 + 1));
         }
         removed
+    }
+
+    /// Evict oldest flushed persisted items when the in-memory transcript
+    /// exceeds [`MAX_RESIDENT_ITEMS`] (doubled while the user is scrolled up).
+    /// Returns the number of dropped items; the caller must invalidate the
+    /// render cache when > 0.
+    pub(crate) fn evict_oldest_persisted_items(&mut self) -> usize {
+        if self.devacp_session_id.is_none() {
+            return 0;
+        }
+        let limit = if self.auto_scroll {
+            MAX_RESIDENT_ITEMS
+        } else {
+            MAX_RESIDENT_ITEMS * 2
+        };
+        if self.items.len() <= limit {
+            return 0;
+        }
+        let drop_count = (self.items.len() - limit).min(self.flushed_item_count);
+        if drop_count == 0 {
+            return 0;
+        }
+        let Some(new_start_seq) = self
+            .items
+            .get(drop_count..)
+            .and_then(|rest| rest.iter().filter_map(ChatItem::event_seq).min())
+        else {
+            return 0;
+        };
+        self.items.drain(..drop_count);
+        self.flushed_item_count = self.flushed_item_count.saturating_sub(drop_count);
+        self.window_start_seq = Some(new_start_seq);
+        let mut selection_dropped = false;
+        match self.selected_message_key {
+            Some(k) if k < 0 => {
+                let sel = (-k - 1) as usize;
+                if sel < drop_count {
+                    self.selected_message_key = None;
+                    selection_dropped = true;
+                } else {
+                    self.selected_message_key = Some(-((sel - drop_count) as i64 + 1));
+                }
+            }
+            Some(k) if k > 0 && k < new_start_seq => {
+                self.selected_message_key = None;
+                selection_dropped = true;
+            }
+            _ => {}
+        }
+        if selection_dropped && self.chat_focus == ChatFocus::Transcript {
+            self.sync_selection_after_visibility_change();
+        }
+        self.transcript_search_matches.clear();
+        drop_count
     }
 
     /// Stable selection key for the item at `idx`: persisted messages use their
@@ -3514,14 +3627,15 @@ impl AppState {
             if slot.is_none() && message_id.is_some() {
                 *slot = message_id;
             }
-            buf.push_str(&clean);
-            self.transcript_cache.invalidate_item(idx);
+            if append_bounded_stream(buf, &clean) {
+                self.transcript_cache.invalidate_item(idx);
+            }
         } else {
             self.items.push(ChatItem::AssistantMessage {
                 seq: None,
                 excluded: false,
                 message_id,
-                text: clean,
+                text: clamp_stream_text(clean),
             });
         }
     }
@@ -3529,7 +3643,7 @@ impl AppState {
     fn upsert_assistant_message(&mut self, message_id: String, text: &str) {
         self.thought_sanitizer.reset();
         self.msg_sanitizer.reset();
-        let clean = sanitize_terminal_text(text);
+        let clean = clamp_stream_text(sanitize_terminal_text(text));
         if clean.is_empty() {
             return;
         }
@@ -3579,13 +3693,14 @@ impl AppState {
             if slot.is_none() && message_id.is_some() {
                 *slot = message_id;
             }
-            buf.push_str(&clean);
-            self.transcript_cache.invalidate_item(idx);
+            if append_bounded_stream(buf, &clean) {
+                self.transcript_cache.invalidate_item(idx);
+            }
         } else {
             self.items.push(ChatItem::ThoughtBlock {
                 seq: None,
                 message_id,
-                text: clean,
+                text: clamp_stream_text(clean),
             });
         }
     }
@@ -3593,7 +3708,7 @@ impl AppState {
     fn upsert_thought_message(&mut self, message_id: String, text: &str) {
         self.msg_sanitizer.reset();
         self.thought_sanitizer.reset();
-        let clean = sanitize_terminal_text(text);
+        let clean = clamp_stream_text(sanitize_terminal_text(text));
         if clean.is_empty() {
             return;
         }
@@ -4136,10 +4251,17 @@ fn build_acp_diff_display(title: Option<&str>, diffs: &[AcpDiffContent]) -> Opti
     let first_path = sanitize_single_line(&first.path);
     if diffs.len() == 1 {
         let summary = (!first_path.is_empty()).then_some(first_path);
-        let (stats, lines) = match first.old_text.as_deref() {
+        let (stats, mut lines) = match first.old_text.as_deref() {
             Some(old) => build_lcs_edit_diff(old, &first.new_text, false),
             None => build_write_file_diff(&first.new_text),
         };
+        if lines.len() > MAX_ACP_DIFF_LINES {
+            let omitted = lines.len() - MAX_ACP_DIFF_LINES;
+            lines.truncate(MAX_ACP_DIFF_LINES);
+            lines.push(DiffPreviewLine::Hunk(format!(
+                "… ({omitted} more diff lines omitted)"
+            )));
+        }
         return Some(ToolDisplay {
             tool,
             summary,
@@ -4162,7 +4284,9 @@ fn build_acp_diff_display(title: Option<&str>, diffs: &[AcpDiffContent]) -> Opti
     let mut all_lines = Vec::new();
     let mut total_added = 0usize;
     let mut total_removed = 0usize;
-    for diff in diffs {
+    let mut remaining_lines = MAX_ACP_DIFF_LINES;
+    let mut omitted_lines = 0usize;
+    for diff in diffs.iter().take(MAX_ACP_DIFF_FILES) {
         let (added, removed, lines) = match diff.old_text.as_deref() {
             Some(old) => {
                 let (_, lines) = build_lcs_edit_diff(old, &diff.new_text, false);
@@ -4183,10 +4307,28 @@ fn build_acp_diff_display(title: Option<&str>, diffs: &[AcpDiffContent]) -> Opti
         };
         total_added += added;
         total_removed += removed;
+        if remaining_lines == 0 {
+            omitted_lines = omitted_lines.saturating_add(lines.len());
+            continue;
+        }
         let p = sanitize_single_line(&diff.path);
         let label = if p.is_empty() { "file" } else { &p };
         all_lines.push(DiffPreviewLine::Hunk(format!("--- {label} ---")));
-        all_lines.extend(lines);
+        let take_n = lines.len().min(remaining_lines);
+        omitted_lines = omitted_lines.saturating_add(lines.len().saturating_sub(take_n));
+        all_lines.extend(lines.into_iter().take(take_n));
+        remaining_lines = remaining_lines.saturating_sub(take_n);
+    }
+    if omitted_lines > 0 {
+        all_lines.push(DiffPreviewLine::Hunk(format!(
+            "… ({omitted_lines} more diff lines omitted)"
+        )));
+    }
+    if diffs.len() > MAX_ACP_DIFF_FILES {
+        all_lines.push(DiffPreviewLine::Hunk(format!(
+            "… (+{} more files omitted)",
+            diffs.len() - MAX_ACP_DIFF_FILES
+        )));
     }
 
     Some(ToolDisplay {

@@ -13,7 +13,9 @@ use ratatui::text::Line;
 
 /// Upper bound on cached per-item blocks, so the cache cannot double the
 /// memory footprint of very long transcripts.
-const MAX_CACHED_BLOCKS: usize = 4096;
+pub(crate) const MAX_CACHED_BLOCKS: usize = 512;
+/// Upper bound on total rendered lines retained across all cached blocks.
+pub(crate) const MAX_CACHED_LINES: usize = 16_384;
 
 /// Render-affecting settings that invalidate the whole cache when changed.
 #[derive(PartialEq)]
@@ -43,6 +45,8 @@ pub(crate) struct TranscriptRenderCache {
     blocks: Vec<Option<CachedBlock>>,
     /// Number of `Some` entries currently stored in `blocks`.
     cached_len: usize,
+    /// Total rendered lines across all `Some` entries currently in `blocks`.
+    cached_lines: usize,
     /// Per-item rendered line counts. Survives block eviction so the
     /// renderer can compute `total_lines` and selection ranges without
     /// re-rendering; `None` means the count is unknown (stale or evicted).
@@ -55,6 +59,7 @@ impl TranscriptRenderCache {
             key: None,
             blocks: Vec::new(),
             cached_len: 0,
+            cached_lines: 0,
             counts: Vec::new(),
         }
     }
@@ -65,6 +70,7 @@ impl TranscriptRenderCache {
         self.key = None;
         self.blocks.clear();
         self.cached_len = 0;
+        self.cached_lines = 0;
         self.counts.clear();
     }
 
@@ -100,12 +106,14 @@ impl TranscriptRenderCache {
     /// trailing slots.
     pub(crate) fn sync_len(&mut self, items_len: usize) {
         if self.blocks.len() > items_len {
-            self.cached_len -= self
-                .blocks
-                .iter()
-                .skip(items_len)
-                .filter(|b| b.is_some())
-                .count();
+            let mut dropped_blocks = 0usize;
+            let mut dropped_lines = 0usize;
+            for b in self.blocks.iter().skip(items_len).flatten() {
+                dropped_blocks += 1;
+                dropped_lines = dropped_lines.saturating_add(b.lines.len());
+            }
+            self.cached_len = self.cached_len.saturating_sub(dropped_blocks);
+            self.cached_lines = self.cached_lines.saturating_sub(dropped_lines);
             self.blocks.truncate(items_len);
             self.counts.truncate(items_len);
         } else {
@@ -120,16 +128,20 @@ impl TranscriptRenderCache {
             return;
         };
         let n_lines = block.lines.len();
-        if slot.is_none() {
+        if let Some(prev) = slot.replace(block) {
+            self.cached_lines = self.cached_lines.saturating_sub(prev.lines.len());
+        } else {
             self.cached_len += 1;
         }
-        *slot = Some(block);
+        self.cached_lines = self.cached_lines.saturating_add(n_lines);
         if let Some(count_slot) = self.counts.get_mut(idx) {
             *count_slot = Some(n_lines);
         }
-        // Enforce the cap by evicting the cached block farthest from `idx`,
-        // so the block just stored (and nearby viewport items) stay warm.
-        while self.cached_len > MAX_CACHED_BLOCKS {
+        // Enforce both block and total-line caps by evicting the cached block
+        // farthest from `idx`, always retaining the newly stored block.
+        while self.cached_len > MAX_CACHED_BLOCKS
+            || (self.cached_len > 1 && self.cached_lines > MAX_CACHED_LINES)
+        {
             let first = self
                 .blocks
                 .get(..idx)
@@ -151,9 +163,11 @@ impl TranscriptRenderCache {
                 (None, Some(l)) => l,
                 (None, None) => break,
             };
-            if let Some(evict_slot) = self.blocks.get_mut(evict_pos) {
-                *evict_slot = None;
-                self.cached_len -= 1;
+            if let Some(evict_slot) = self.blocks.get_mut(evict_pos)
+                && let Some(evicted) = evict_slot.take()
+            {
+                self.cached_len = self.cached_len.saturating_sub(1);
+                self.cached_lines = self.cached_lines.saturating_sub(evicted.lines.len());
             } else {
                 break;
             }
@@ -174,9 +188,10 @@ impl TranscriptRenderCache {
     /// that item). The line count becomes unknown until it is re-stored.
     pub(crate) fn invalidate_item(&mut self, idx: usize) {
         if let Some(slot) = self.blocks.get_mut(idx)
-            && slot.take().is_some()
+            && let Some(prev) = slot.take()
         {
-            self.cached_len -= 1;
+            self.cached_len = self.cached_len.saturating_sub(1);
+            self.cached_lines = self.cached_lines.saturating_sub(prev.lines.len());
         }
         if let Some(count_slot) = self.counts.get_mut(idx) {
             *count_slot = None;
@@ -188,8 +203,9 @@ impl TranscriptRenderCache {
     /// shifted into position `idx` (its separator may change).
     pub(crate) fn remove_item(&mut self, idx: usize) {
         if idx < self.blocks.len() {
-            if self.blocks.remove(idx).is_some() {
-                self.cached_len -= 1;
+            if let Some(removed) = self.blocks.remove(idx) {
+                self.cached_len = self.cached_len.saturating_sub(1);
+                self.cached_lines = self.cached_lines.saturating_sub(removed.lines.len());
             }
             self.counts.remove(idx);
         }

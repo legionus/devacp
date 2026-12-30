@@ -1083,8 +1083,8 @@ async fn event_loop(
             term_events = EventStream::new();
         }
 
-        // Cap ephemeral (non-persisted) notices/plans to bound memory growth.
-        if app.cap_ephemeral_items() > 0 {
+        // Cap ephemeral notices and evict oldest persisted items to bound memory growth.
+        if app.cap_ephemeral_items() > 0 || app.evict_oldest_persisted_items() > 0 {
             app.transcript_cache.invalidate_all();
         }
     }
