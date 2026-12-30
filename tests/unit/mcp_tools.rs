@@ -2675,3 +2675,29 @@ fn repo_read_rev_rejects_tree_and_git_status_log_symbols_are_bounded() {
         .unwrap();
     assert!(log_out.len() <= MAX_TOOL_OUTPUT_BYTES + 256);
 }
+
+#[test]
+fn bounded_stream_tail_trims_blanks_and_scales_linearly() {
+    assert!(sandbox::bounded_stream_tail("").is_empty());
+    assert!(sandbox::bounded_stream_tail("\n  \n\t\n").is_empty());
+
+    assert_eq!(
+        sandbox::bounded_stream_tail("\n\nfirst\n\nlast\n\n"),
+        vec!["first", "", "last"]
+    );
+
+    // 10k leading blank lines followed by 2 lines should return only those 2 lines.
+    let mut blanks = "\n".repeat(10_000);
+    blanks.push_str("ok-1\nok-2\n\n");
+    assert_eq!(sandbox::bounded_stream_tail(&blanks), vec!["ok-1", "ok-2"]);
+
+    // When preceded by earlier non-blank content, leading blanks inside the
+    // final MAX_DISPLAY_STREAM_LINES window are preserved.
+    let mut mixed = String::from("early\n");
+    mixed.push_str(&"\n".repeat(crate::tool_display::MAX_DISPLAY_STREAM_LINES + 5));
+    mixed.push_str("end\n");
+    let tail = sandbox::bounded_stream_tail(&mixed);
+    assert_eq!(tail.len(), crate::tool_display::MAX_DISPLAY_STREAM_LINES);
+    assert_eq!(tail.first().map(String::as_str), Some(""));
+    assert_eq!(tail.last().map(String::as_str), Some("end"));
+}

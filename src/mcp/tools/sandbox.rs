@@ -534,7 +534,7 @@ fn require_job_arg_id(id: Option<&str>, op_name: &str) -> Result<String, ToolErr
     validate_sandbox_job_id(raw, op_name)
 }
 
-fn bounded_stream_tail(clean: &str) -> Vec<String> {
+pub(super) fn bounded_stream_tail(clean: &str) -> Vec<String> {
     let mut rev_iter = clean.lines().rev().skip_while(|l| l.trim().is_empty());
     let mut tail: Vec<&str> = Vec::with_capacity(MAX_DISPLAY_STREAM_LINES);
     for _ in 0..MAX_DISPLAY_STREAM_LINES {
