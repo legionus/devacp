@@ -2,7 +2,9 @@
 
 use crate::config::MessageFormat;
 use crate::theme::Theme;
-use crate::tui::transcript_cache::{CachedBlock, MAX_CACHED_BLOCKS, TranscriptRenderCache};
+use crate::tui::transcript_cache::{
+    CachedBlock, MAX_CACHED_BLOCKS, MAX_CACHED_LINES, TranscriptRenderCache,
+};
 use ratatui::text::Line;
 
 fn block(n_lines: usize) -> CachedBlock {
@@ -199,4 +201,24 @@ fn store_evicts_farthest_block_and_keeps_cap_accurate_after_shrink_and_remove() 
     assert!(cache.get(0).is_some());
     assert!(cache.get(cap - 2).is_some());
     assert!(cache.get(cap - 1).is_some());
+}
+
+#[test]
+fn store_enforces_total_cached_line_cap_and_keeps_new_block() {
+    let mut cache = TranscriptRenderCache::new();
+    let theme = Theme::default();
+    cache.sync_key(80, true, MessageFormat::Markdown, 8, 6, &theme);
+
+    let big_lines = (MAX_CACHED_LINES / 2) + 100;
+    cache.sync_len(3);
+    cache.store(0, block(big_lines));
+    cache.store(1, block(big_lines));
+    // Storing block 1 exceeds MAX_CACHED_LINES so farthest block 0 must be evicted.
+    assert!(cache.get(0).is_none());
+    assert!(cache.get(1).is_some());
+
+    // A single block larger than MAX_CACHED_LINES must still be retained.
+    cache.store(2, block(MAX_CACHED_LINES + 50));
+    assert!(cache.get(1).is_none());
+    assert!(cache.get(2).is_some());
 }

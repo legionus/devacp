@@ -4214,3 +4214,175 @@ fn text_buffer_moves_deletes_and_transposes_extended_graphemes() {
     assert!(outcome.changed);
     assert_eq!(tr.text, "⚠️e\u{0301}");
 }
+
+#[test]
+fn streaming_messages_and_thoughts_are_capped_with_single_marker() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    let big_chunk = "a".repeat(MAX_STREAMING_MESSAGE_BYTES + 128);
+    app.append_assistant_chunk(Some("m1".into()), &big_chunk);
+    app.append_assistant_chunk(Some("m1".into()), "extra chunk");
+    match app.items.first() {
+        Some(ChatItem::AssistantMessage { text, .. }) => {
+            assert_eq!(text.matches(STREAMING_TRUNCATION_MARKER).count(), 1);
+            assert!(text.len() <= MAX_STREAMING_MESSAGE_BYTES + STREAMING_TRUNCATION_MARKER.len());
+        }
+        other => panic!("expected AssistantMessage, got {other:?}"),
+    }
+
+    // Incremental overflow across two chunks also appends marker once.
+    app.append_thought_chunk(
+        Some("t1".into()),
+        &"b".repeat(MAX_STREAMING_MESSAGE_BYTES - 4),
+    );
+    app.append_thought_chunk(Some("t1".into()), "1234567890");
+    app.append_thought_chunk(Some("t1".into()), "more");
+    match app.items.last() {
+        Some(ChatItem::ThoughtBlock { text, .. }) => {
+            assert_eq!(text.matches(STREAMING_TRUNCATION_MARKER).count(), 1);
+            assert!(text.len() <= MAX_STREAMING_MESSAGE_BYTES + STREAMING_TRUNCATION_MARKER.len());
+        }
+        other => panic!("expected ThoughtBlock, got {other:?}"),
+    }
+
+    app.upsert_assistant_message("m1".into(), &"c".repeat(MAX_STREAMING_MESSAGE_BYTES + 50));
+    match app.items.first() {
+        Some(ChatItem::AssistantMessage { text, .. }) => {
+            assert_eq!(text.matches(STREAMING_TRUNCATION_MARKER).count(), 1);
+            assert_eq!(
+                text.len(),
+                MAX_STREAMING_MESSAGE_BYTES + STREAMING_TRUNCATION_MARKER.len()
+            );
+        }
+        other => panic!("expected AssistantMessage, got {other:?}"),
+    }
+}
+
+#[test]
+fn build_acp_diff_display_caps_files_and_lines() {
+    let mut diffs = Vec::new();
+    for i in 0..(MAX_ACP_DIFF_FILES + 5) {
+        let content = (0..30)
+            .map(|l| format!("file-{i}-line-{l}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        diffs.push(AcpDiffContent {
+            path: format!("f{i}.rs"),
+            old_text: None,
+            new_text: content,
+        });
+    }
+    let display = build_acp_diff_display(Some("write"), &diffs).expect("diff display");
+    let ToolDisplayBody::Diff { lines, .. } = display.body else {
+        panic!("expected Diff body");
+    };
+    let preview_content_lines = lines
+        .iter()
+        .filter(|l| !matches!(l, DiffPreviewLine::Hunk(_)))
+        .count();
+    assert!(preview_content_lines <= MAX_ACP_DIFF_LINES);
+    assert!(
+        lines.iter().any(
+            |l| matches!(l, DiffPreviewLine::Hunk(s) if s.contains("more diff lines omitted"))
+        )
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| matches!(l, DiffPreviewLine::Hunk(s) if s.contains("+5 more files omitted")))
+    );
+}
+
+#[test]
+fn evict_oldest_persisted_items_slides_window_and_updates_selection() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+    app.devacp_session_id = Some("sess-1".into());
+    app.auto_scroll = true;
+    let total = MAX_RESIDENT_ITEMS + 25;
+    for i in 1..=total {
+        app.items.push(ChatItem::UserMessage {
+            seq: Some(i as i64),
+            excluded: false,
+            ts: None,
+            text: format!("msg-{i}"),
+        });
+    }
+    app.flushed_item_count = total - 5;
+    // Unflushed item near the end with negative selection key.
+    app.selected_message_key = Some(-((total - 1) as i64 + 1));
+
+    let dropped = app.evict_oldest_persisted_items();
+    assert_eq!(dropped, 25);
+    assert_eq!(app.items.len(), MAX_RESIDENT_ITEMS);
+    assert_eq!(app.flushed_item_count, total - 5 - 25);
+    assert_eq!(app.window_start_seq, Some(26));
+    assert_eq!(app.selected_message_key, Some(-((total - 26) as i64 + 1)));
+
+    // Selecting a persisted seq that was evicted clears selection.
+    app.selected_message_key = Some(10);
+    app.items.push(ChatItem::UserMessage {
+        seq: Some((total + 1) as i64),
+        excluded: false,
+        ts: None,
+        text: "extra".into(),
+    });
+    assert_eq!(app.evict_oldest_persisted_items(), 1);
+    assert_eq!(app.window_start_seq, Some(27));
+    assert_eq!(app.selected_message_key, None);
+}
+
+#[test]
+fn history_buffers_enforce_ring_and_entry_caps() {
+    let mut app = AppState::new_standalone(
+        None,
+        None,
+        "test".into(),
+        "http".into(),
+        crate::config::AppConfig::default().keymap,
+        Theme::default(),
+        crate::status_bar::StatusBarConfig::default(),
+    );
+
+    let huge_prompt = "P".repeat(MAX_INPUT_HISTORY_ENTRY_BYTES + 200);
+    app.input = huge_prompt.clone();
+    let returned = app.take_input();
+    assert_eq!(returned, huge_prompt);
+    assert_eq!(app.input_history.len(), 1);
+    assert_eq!(app.input_history[0].len(), MAX_INPUT_HISTORY_ENTRY_BYTES);
+
+    for i in 0..(MAX_INPUT_HISTORY + 10) {
+        app.input = format!("prompt-{i}");
+        let _ = app.take_input();
+    }
+    assert_eq!(app.input_history.len(), MAX_INPUT_HISTORY);
+    assert_eq!(
+        app.input_history.last().map(String::as_str),
+        Some("prompt-209")
+    );
+
+    for i in 0..(MAX_COMMAND_HISTORY + 5) {
+        app.record_command_history(&format!("set opt {i}"));
+    }
+    assert_eq!(app.command_history.len(), MAX_COMMAND_HISTORY);
+
+    for i in 0..(MAX_PIPE_HISTORY + 5) {
+        app.record_pipe_history(&format!("cat {i}"));
+    }
+    assert_eq!(app.pipe_history.len(), MAX_PIPE_HISTORY);
+}
