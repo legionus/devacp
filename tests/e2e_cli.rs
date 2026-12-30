@@ -533,6 +533,9 @@ fn devacp_check_runs_full_http_mcp_handshake_with_mock_acp_agent() {
         "while IFS= read -r _rest; do :; done",
     );
 
+    let alpine_image = std::env::var("DEVACP_E2E_ALPINE_IMAGE")
+        .unwrap_or_else(|_| "docker.io/library/alpine:3.20".to_string());
+
     let cfg_path = tmp.path().join("devacprc");
     let base_cfg = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("config/devacprc");
     std::fs::write(
@@ -541,7 +544,7 @@ fn devacp_check_runs_full_http_mcp_handshake_with_mock_acp_agent() {
             "source \"{}\"\n\
 agent mock-acp {{\n\
     set runtime = \"podman\"\n\
-    set image = \"docker.io/library/alpine:3.20\"\n\
+    set image = \"{alpine_image}\"\n\
     set command = \"/bin/sh\"\n\
     args \"-c\" \"{}\"\n\
     dir \".mock-capture\"\n\
@@ -549,7 +552,7 @@ agent mock-acp {{\n\
 }}\n\
 sandbox mock-sb {{\n\
     set driver = \"podman\"\n\
-    set image = \"docker.io/library/alpine:3.20\"\n\
+    set image = \"{alpine_image}\"\n\
 }}\n",
             base_cfg.display(),
             mock_script.replace('\\', "\\\\").replace('"', "\\\""),
@@ -559,8 +562,20 @@ sandbox mock-sb {{\n\
     .unwrap();
     let ref_arg = format!("kref={}", ref_repo.display());
 
-    let out = Command::new(devacp_bin())
-        .args(["check", "--config"])
+    // Preserve the host's rootless Podman image store while isolating HOME for
+    // the agent's `.mock-capture` bind mount; otherwise `podman image inspect`
+    // misses pre-pulled images and `podman run` re-pulls them into a temp dir.
+    let host_xdg_data_home = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| std::path::PathBuf::from(h).join(".local/share"))
+        });
+
+    let mut cmd = Command::new(devacp_bin());
+    cmd.args(["check", "--config"])
         .arg(&cfg_path)
         .args(["--repo"])
         .arg(&repo)
@@ -577,9 +592,11 @@ sandbox mock-sb {{\n\
             "mock-acp",
         ])
         .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", tmp.path().join("xdg-config"))
-        .output()
-        .unwrap();
+        .env("XDG_CONFIG_HOME", tmp.path().join("xdg-config"));
+    if let Some(ref data_home) = host_xdg_data_home {
+        cmd.env("XDG_DATA_HOME", data_home);
+    }
+    let out = cmd.output().unwrap();
 
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
