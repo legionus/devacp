@@ -150,3 +150,33 @@ fn inspect_checkpoints_and_rollback_to_earlier_checkpoint() {
         "pub fn v1() -> i32 { 1 }\n"
     );
 }
+
+#[test]
+fn detects_same_size_racy_edit_with_preserved_index_mtime() {
+    let (_dir, repo) = init_test_git_repo();
+    let mut mgr = CheckpointManager::new(Arc::clone(&repo));
+
+    // Create baseline checkpoint immediately after a file write/index update.
+    let cp = mgr.ensure_turn_checkpoint("racy-baseline").unwrap();
+    // Overwrite src/lib.rs with an exact same-length string in the same tick.
+    let same_len = "pub fn v1() -> i32 { 2 }\n";
+    assert_eq!(same_len.len(), "pub fn v1() -> i32 { 1 }\n".len());
+    std::fs::write(repo.root.join("src/lib.rs"), same_len).unwrap();
+
+    mgr.finish_turn();
+    // Overwrite again with exact same length and restore original content on rollback.
+    std::fs::write(repo.root.join("src/lib.rs"), "pub fn v1() -> i32 { 3 }\n").unwrap();
+    let ext = mgr.detect_external_edits().unwrap();
+    assert_eq!(ext, vec!["src/lib.rs".to_string()]);
+
+    assert!(matches!(
+        mgr.rollback_to(cp.id, false),
+        Err(RollbackError::ExternalEditsDetected(files)) if files == vec!["src/lib.rs".to_string()]
+    ));
+    let report = mgr.rollback_to(cp.id, true).unwrap();
+    assert!(report.restored_files.contains(&"src/lib.rs".to_string()));
+    assert_eq!(
+        std::fs::read_to_string(repo.root.join("src/lib.rs")).unwrap(),
+        "pub fn v1() -> i32 { 1 }\n"
+    );
+}
