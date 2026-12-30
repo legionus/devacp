@@ -2270,3 +2270,203 @@ fn build_threaded_rows_handles_deep_fork_chain_iteratively() {
     assert_eq!(rows[depth - 1].depth, depth - 1);
     assert!(rows[depth - 1].tree_prefix.ends_with("└─> "));
 }
+
+#[test]
+fn migrates_v6_fts_tables_to_v7_with_rowid_tracking_and_preserves_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("legacy_v6.db");
+    let repo = Path::new("/tmp/legacy-repo");
+
+    // Seed a legacy v6 schema manually with memory_fts(memory_id UNINDEXED, content).
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (
+                id TEXT PRIMARY KEY,
+                parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+                fork_from_seq INTEGER,
+                repo_root TEXT NOT NULL,
+                repo_name TEXT NOT NULL,
+                git_branch TEXT NOT NULL DEFAULT '',
+                agent TEXT NOT NULL,
+                model TEXT NOT NULL DEFAULT '',
+                mode TEXT NOT NULL DEFAULT '',
+                sandbox TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                preview TEXT NOT NULL DEFAULT '',
+                created_ts INTEGER NOT NULL,
+                updated_ts INTEGER NOT NULL,
+                message_count INTEGER NOT NULL DEFAULT 0,
+                last_acp_session_id TEXT NOT NULL DEFAULT '',
+                agent_session_deleted INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE session_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                ts INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                text_body TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL,
+                excluded INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE VIRTUAL TABLE session_fts USING fts5(session_id UNINDEXED, content);
+            CREATE TABLE session_tags (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                tag TEXT NOT NULL,
+                PRIMARY KEY (session_id, tag)
+            );
+            CREATE TABLE repo_memories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                repo_root TEXT NOT NULL,
+                repo_name TEXT NOT NULL,
+                mem_key TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'user',
+                agent TEXT NOT NULL DEFAULT '',
+                created_ts INTEGER NOT NULL,
+                updated_ts INTEGER NOT NULL,
+                UNIQUE(repo_root, mem_key)
+            );
+            CREATE TABLE memory_tags (
+                memory_id INTEGER NOT NULL REFERENCES repo_memories(id) ON DELETE CASCADE,
+                tag TEXT NOT NULL,
+                PRIMARY KEY (memory_id, tag)
+            );
+            CREATE VIRTUAL TABLE memory_fts USING fts5(memory_id UNINDEXED, content);
+            CREATE TABLE sandbox_job_outputs (
+                output_id TEXT PRIMARY KEY,
+                repo_root TEXT NOT NULL,
+                job_id TEXT NOT NULL,
+                argv_json TEXT NOT NULL DEFAULT '[]',
+                exit_code INTEGER,
+                timed_out INTEGER NOT NULL DEFAULT 0,
+                truncated INTEGER NOT NULL DEFAULT 0,
+                stdout_bytes INTEGER NOT NULL DEFAULT 0,
+                stderr_bytes INTEGER NOT NULL DEFAULT 0,
+                stdout_lines INTEGER NOT NULL DEFAULT 0,
+                stderr_lines INTEGER NOT NULL DEFAULT 0,
+                created_ts INTEGER NOT NULL
+            );
+            CREATE TABLE session_job_outputs (
+                session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                output_id TEXT NOT NULL REFERENCES sandbox_job_outputs(output_id) ON DELETE CASCADE,
+                PRIMARY KEY (session_id, output_id)
+            );
+            INSERT INTO sessions (id, repo_root, repo_name, agent, title, preview, created_ts, updated_ts, message_count)
+                VALUES ('s-v6', '/tmp/legacy-repo', 'legacy-repo', 'opencode', 'OldHeading', 'hello', 100, 200, 1);
+            INSERT INTO session_events (session_id, ts, kind, text_body, payload_json)
+                VALUES ('s-v6', 150, 'user_message', 'legacy quantum prompt', '{\"type\":\"user_message\",\"ts\":150,\"text\":\"legacy quantum prompt\"}');
+            INSERT INTO session_fts (session_id, content) VALUES ('s-v6', 'OldHeading');
+            INSERT INTO session_fts (session_id, content) VALUES ('s-v6', 'legacy quantum prompt');
+            INSERT INTO session_tags (session_id, tag) VALUES ('s-v6', 'beta'), ('s-v6', 'alpha');
+            INSERT INTO repo_memories (id, repo_root, repo_name, mem_key, title, content, created_ts, updated_ts)
+                VALUES (7, '/tmp/legacy-repo', 'legacy-repo', 'arch', 'Architecture', 'uses rowid indexed memory', 100, 200);
+            INSERT INTO memory_fts (memory_id, content) VALUES (7, 'arch Architecture uses rowid indexed memory');
+            INSERT INTO memory_tags (memory_id, tag) VALUES (7, 'gamma'), (7, 'alpha');
+            PRAGMA user_version = 6;",
+        )
+        .unwrap();
+    }
+
+    let store = SessionStore::open(db_path).unwrap();
+
+    // Schema bumped to v7.
+    let version: i32 = store
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 7);
+
+    // Migrated session FTS search returns snippet + sorted batch-loaded tags.
+    let hits = store
+        .search_sessions_for_repo(repo, "quantum", None, 10)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].summary.id, "s-v6");
+    assert_eq!(hits[0].summary.tags, vec!["alpha", "beta"]);
+    assert!(
+        hits[0].snippet.contains("[quantum]"),
+        "got: {}",
+        hits[0].snippet
+    );
+
+    // Title update removes old title row via session_fts_rows.
+    store
+        .append_event(
+            "s-v6",
+            &SessionRecord::TitleChange {
+                ts: 250,
+                title: "Renamed Title".into(),
+            },
+        )
+        .unwrap();
+    assert!(
+        store
+            .search_sessions_for_repo(repo, "OldHeading", None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        store
+            .search_sessions_for_repo(repo, "Renamed", None, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Migrated memory FTS search works via rowid and returns sorted batch tags.
+    let mems = store
+        .search_memories_for_repo(repo, "rowid", None, 10)
+        .unwrap();
+    assert_eq!(mems.len(), 1);
+    assert_eq!(mems[0].summary.id, 7);
+    assert_eq!(mems[0].summary.tags, vec!["alpha", "gamma"]);
+
+    // Deleting memory cleans up memory_fts via rowid.
+    assert!(store.delete_memory_by_id(7).unwrap());
+    assert!(
+        store
+            .search_memories_for_repo(repo, "rowid", None, 10)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Deleting session cleans up session_fts and session_fts_rows.
+    assert!(store.delete_session("s-v6").unwrap());
+    assert!(
+        store
+            .search_sessions_for_repo(repo, "quantum", None, 10)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Verify query plan uses partial prompt index for recent_repo_prompts.
+    let conn = store.conn.lock().unwrap();
+    let plan: Vec<String> = {
+        let mut stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT e.text_body
+                 FROM session_events e
+                 JOIN sessions s ON s.id = e.session_id
+                 WHERE s.repo_root = ?1
+                   AND e.kind = 'user_message'
+                   AND e.text_body != ''
+                 ORDER BY e.ts DESC, e.seq DESC
+                 LIMIT 20",
+            )
+            .unwrap();
+        stmt.query_map(params!["/tmp/legacy-repo"], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+    assert!(
+        plan.iter()
+            .any(|p| p.contains("idx_session_events_session_kind_ts")),
+        "expected composite prompt index in query plan, got: {plan:?}"
+    );
+}
