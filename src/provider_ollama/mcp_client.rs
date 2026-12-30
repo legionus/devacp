@@ -17,6 +17,9 @@ use tokio::sync::watch;
 
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_SSE_LINE_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_SSE_EVENT_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_MCP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_MCP_ERROR_BODY_BYTES: usize = 64 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -275,7 +278,9 @@ impl McpHttpClient {
 
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
+            let body = read_bounded_http_body(resp, MAX_MCP_ERROR_BODY_BYTES, cancel_rx, true)
+                .await
+                .unwrap_or_default();
             return Err(McpCallError::Other(anyhow!(
                 "MCP tools/call '{name}' returned HTTP {status}: {body}"
             )));
@@ -290,19 +295,8 @@ impl McpHttpClient {
         let rpc_val = if is_sse {
             read_sse_jsonrpc_response(resp, id, cancel_rx).await?
         } else {
-            let text_fut = resp.text();
-            let raw = tokio::select! {
-                biased;
-                changed = cancel_rx.changed() => {
-                    if changed.is_ok() && *cancel_rx.borrow() {
-                        return Err(McpCallError::Cancelled);
-                    }
-                    return Err(McpCallError::Other(anyhow!("MCP tools/call cancelled")));
-                }
-                res = text_fut => res
-                    .context("Failed to read MCP tool response body")
-                    .map_err(McpCallError::Other)?,
-            };
+            let raw =
+                read_bounded_http_body(resp, MAX_MCP_RESPONSE_BYTES, cancel_rx, false).await?;
             serde_json::from_str::<Value>(&raw)
                 .context("Failed to decode MCP tools/call JSON response")
                 .map_err(McpCallError::Other)?
@@ -345,6 +339,60 @@ fn extract_mcp_result_text(result: &Value) -> String {
     parts.join("\n")
 }
 
+async fn read_bounded_http_body(
+    resp: reqwest::Response,
+    max_bytes: usize,
+    mut cancel_rx: watch::Receiver<bool>,
+    truncate_on_cap: bool,
+) -> std::result::Result<String, McpCallError> {
+    if *cancel_rx.borrow() {
+        return Err(McpCallError::Cancelled);
+    }
+    let mut stream = resp.bytes_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    let mut cancel_open = true;
+
+    loop {
+        let maybe_chunk = tokio::select! {
+            biased;
+            changed = cancel_rx.changed(), if cancel_open => {
+                match changed {
+                    Ok(()) if *cancel_rx.borrow() => return Err(McpCallError::Cancelled),
+                    Ok(()) => continue,
+                    Err(_) => {
+                        if *cancel_rx.borrow() {
+                            return Err(McpCallError::Cancelled);
+                        }
+                        cancel_open = false;
+                        continue;
+                    }
+                }
+            }
+            item = stream.next() => item,
+        };
+        let Some(chunk_res) = maybe_chunk else {
+            break;
+        };
+        let chunk = chunk_res
+            .context("Failed to read MCP tool response body")
+            .map_err(McpCallError::Other)?;
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            if truncate_on_cap {
+                let take = max_bytes.saturating_sub(buf.len());
+                if let Some(prefix) = chunk.get(..take) {
+                    buf.extend_from_slice(prefix);
+                }
+                break;
+            }
+            return Err(McpCallError::Other(anyhow!(
+                "MCP tool response body exceeded {max_bytes} bytes"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
 async fn read_sse_jsonrpc_response(
     resp: reqwest::Response,
     expected_id: u64,
@@ -353,26 +401,29 @@ async fn read_sse_jsonrpc_response(
     let mut stream = resp.bytes_stream();
     let mut line_buf: Vec<u8> = Vec::new();
     let mut data_lines: Vec<String> = Vec::new();
+    let mut data_bytes: usize = 0;
 
-    let flush_event =
-        |lines: &mut Vec<String>| -> std::result::Result<Option<Value>, McpCallError> {
-            if lines.is_empty() {
-                return Ok(None);
-            }
-            let payload = lines.join("\n");
-            lines.clear();
-            let trimmed = payload.trim();
-            if trimmed.is_empty() {
-                return Ok(None);
-            }
-            let val: Value = serde_json::from_str(trimmed)
-                .with_context(|| format!("Invalid JSON in MCP SSE event: {trimmed}"))
-                .map_err(McpCallError::Other)?;
-            if val.get("id").and_then(Value::as_u64) == Some(expected_id) {
-                return Ok(Some(val));
-            }
-            Ok(None)
-        };
+    let flush_event = |lines: &mut Vec<String>,
+                       bytes: &mut usize|
+     -> std::result::Result<Option<Value>, McpCallError> {
+        if lines.is_empty() {
+            return Ok(None);
+        }
+        let payload = lines.join("\n");
+        lines.clear();
+        *bytes = 0;
+        let trimmed = payload.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        let val: Value = serde_json::from_str(trimmed)
+            .with_context(|| format!("Invalid JSON in MCP SSE event: {trimmed}"))
+            .map_err(McpCallError::Other)?;
+        if val.get("id").and_then(Value::as_u64) == Some(expected_id) {
+            return Ok(Some(val));
+        }
+        Ok(None)
+    };
 
     if *cancel_rx.borrow() {
         return Err(McpCallError::Cancelled);
@@ -426,11 +477,19 @@ async fn read_sse_jsonrpc_response(
             slice = rest;
 
             if line.is_empty() {
-                if let Some(matched) = flush_event(&mut data_lines)? {
+                if let Some(matched) = flush_event(&mut data_lines, &mut data_bytes)? {
                     return Ok(matched);
                 }
             } else if let Some(data) = line.strip_prefix("data:") {
-                data_lines.push(data.trim_start().to_string());
+                let d = data.trim_start();
+                let next_bytes = data_bytes.saturating_add(d.len()).saturating_add(1);
+                if next_bytes > MAX_SSE_EVENT_BYTES {
+                    return Err(McpCallError::Other(anyhow!(
+                        "MCP SSE event exceeded {MAX_SSE_EVENT_BYTES} bytes"
+                    )));
+                }
+                data_bytes = next_bytes;
+                data_lines.push(d.to_string());
             }
         }
 
@@ -449,10 +508,18 @@ async fn read_sse_jsonrpc_response(
             .trim_end_matches('\r')
             .to_string();
         if let Some(data) = line.strip_prefix("data:") {
-            data_lines.push(data.trim_start().to_string());
+            let d = data.trim_start();
+            let next_bytes = data_bytes.saturating_add(d.len()).saturating_add(1);
+            if next_bytes > MAX_SSE_EVENT_BYTES {
+                return Err(McpCallError::Other(anyhow!(
+                    "MCP SSE event exceeded {MAX_SSE_EVENT_BYTES} bytes"
+                )));
+            }
+            data_bytes = next_bytes;
+            data_lines.push(d.to_string());
         }
     }
-    if let Some(matched) = flush_event(&mut data_lines)? {
+    if let Some(matched) = flush_event(&mut data_lines, &mut data_bytes)? {
         return Ok(matched);
     }
 

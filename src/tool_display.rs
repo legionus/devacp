@@ -685,15 +685,12 @@ fn dedent_by(line: &str, indent: usize) -> String {
     }
 }
 
-fn cap_diff_lines(mut lines: Vec<DiffPreviewLine>) -> Vec<DiffPreviewLine> {
-    if lines.len() > MAX_DISPLAY_DIFF_LINES {
-        let hidden = lines.len() - MAX_DISPLAY_DIFF_LINES;
-        lines.truncate(MAX_DISPLAY_DIFF_LINES);
+fn push_truncated_diff_footer(lines: &mut Vec<DiffPreviewLine>, hidden: usize) {
+    if hidden > 0 {
         lines.push(DiffPreviewLine::Hunk(format!(
             "… (+{hidden} more lines truncated)"
         )));
     }
-    lines
 }
 
 pub(crate) fn build_lcs_edit_diff(
@@ -734,14 +731,23 @@ pub(crate) fn build_lcs_edit_diff(
     }
 
     let mut entries: Vec<RawEntry> = Vec::new();
+    let mut hidden_entries = 0usize;
     let mut removed_count = 0usize;
     let mut added_count = 0usize;
     let mut eq_run: Vec<&str> = Vec::new();
-    let flush_eq = |eq_run: &mut Vec<&str>, entries: &mut Vec<RawEntry>| {
+    let flush_eq = |eq_run: &mut Vec<&str>, entries: &mut Vec<RawEntry>, hidden: &mut usize| {
         if let [only] = eq_run.as_slice() {
-            entries.push(RawEntry::Context(sanitize_terminal_text(only)));
+            if entries.len() < MAX_DISPLAY_DIFF_LINES {
+                entries.push(RawEntry::Context(sanitize_terminal_text(only)));
+            } else {
+                *hidden += 1;
+            }
         } else if eq_run.len() > 1 {
-            entries.push(RawEntry::Gap(eq_run.len()));
+            if entries.len() < MAX_DISPLAY_DIFF_LINES {
+                entries.push(RawEntry::Gap(eq_run.len()));
+            } else {
+                *hidden += 1;
+            }
         }
         eq_run.clear();
     };
@@ -749,14 +755,22 @@ pub(crate) fn build_lcs_edit_diff(
         match op {
             MidDiffOp::Equal(s) => eq_run.push(s),
             MidDiffOp::Remove(s) => {
-                flush_eq(&mut eq_run, &mut entries);
+                flush_eq(&mut eq_run, &mut entries, &mut hidden_entries);
                 removed_count += 1;
-                entries.push(RawEntry::Removed(sanitize_terminal_text(s)));
+                if entries.len() < MAX_DISPLAY_DIFF_LINES {
+                    entries.push(RawEntry::Removed(sanitize_terminal_text(s)));
+                } else {
+                    hidden_entries += 1;
+                }
             }
             MidDiffOp::Add(s) => {
-                flush_eq(&mut eq_run, &mut entries);
+                flush_eq(&mut eq_run, &mut entries, &mut hidden_entries);
                 added_count += 1;
-                entries.push(RawEntry::Added(sanitize_terminal_text(s)));
+                if entries.len() < MAX_DISPLAY_DIFF_LINES {
+                    entries.push(RawEntry::Added(sanitize_terminal_text(s)));
+                } else {
+                    hidden_entries += 1;
+                }
             }
         }
     }
@@ -771,34 +785,38 @@ pub(crate) fn build_lcs_edit_diff(
     } else {
         format!("(+{added_count}/-{removed_count})")
     };
-    let lines = cap_diff_lines(
-        entries
-            .into_iter()
-            .map(|e| match e {
-                RawEntry::Removed(s) => DiffPreviewLine::Removed(dedent_by(&s, min_indent)),
-                RawEntry::Added(s) => DiffPreviewLine::Added(dedent_by(&s, min_indent)),
-                RawEntry::Context(s) => DiffPreviewLine::Context(dedent_by(&s, min_indent)),
-                RawEntry::Gap(n) => DiffPreviewLine::Hunk(format!("@@ ... ({n} unchanged lines)")),
-            })
-            .collect(),
-    );
+    let mut lines: Vec<DiffPreviewLine> = entries
+        .into_iter()
+        .map(|e| match e {
+            RawEntry::Removed(s) => DiffPreviewLine::Removed(dedent_by(&s, min_indent)),
+            RawEntry::Added(s) => DiffPreviewLine::Added(dedent_by(&s, min_indent)),
+            RawEntry::Context(s) => DiffPreviewLine::Context(dedent_by(&s, min_indent)),
+            RawEntry::Gap(n) => DiffPreviewLine::Hunk(format!("@@ ... ({n} unchanged lines)")),
+        })
+        .collect();
+    push_truncated_diff_footer(&mut lines, hidden_entries);
     (stats, lines)
 }
 
 pub(crate) fn build_write_file_diff(content: &str) -> (String, Vec<DiffPreviewLine>) {
-    let lines: Vec<DiffPreviewLine> = content
-        .lines()
-        .map(|l| DiffPreviewLine::Added(sanitize_terminal_text(l)))
-        .collect();
-    let total_lines = lines.len();
+    let mut lines: Vec<DiffPreviewLine> = Vec::new();
+    let mut total_lines = 0usize;
+    for l in content.lines() {
+        total_lines += 1;
+        if lines.len() < MAX_DISPLAY_DIFF_LINES {
+            lines.push(DiffPreviewLine::Added(sanitize_terminal_text(l)));
+        }
+    }
+    let hidden = total_lines.saturating_sub(lines.len());
+    push_truncated_diff_footer(&mut lines, hidden);
     let stats = format!("(+{total_lines} lines, {} bytes)", content.len());
-    (stats, cap_diff_lines(lines))
+    (stats, lines)
 }
 
-fn push_unique_file(files: &mut Vec<String>, raw_name: &str) {
+fn push_unique_file(files: &mut std::collections::HashSet<String>, raw_name: &str) {
     let name = sanitize_single_line(raw_name.trim());
-    if !name.is_empty() && name != "/dev/null" && !files.contains(&name) {
-        files.push(name);
+    if !name.is_empty() && name != "/dev/null" {
+        files.insert(name);
     }
 }
 
@@ -825,7 +843,7 @@ fn parse_hunk_counts(line: &str) -> Option<(usize, usize)> {
 }
 
 pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPreviewLine>) {
-    let mut files: Vec<String> = Vec::new();
+    let mut files: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut stanza_dst: Option<&str> = None;
     let mut stanza_recorded = false;
     let mut pending_old: Option<&str> = None;
@@ -929,6 +947,14 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
     let file_count = files.len();
     let multi_file = file_count > 1;
     let mut diff_lines = Vec::new();
+    let mut hidden_lines = 0usize;
+    let mut push_diff = |make: &dyn Fn() -> DiffPreviewLine| {
+        if diff_lines.len() < MAX_DISPLAY_DIFF_LINES {
+            diff_lines.push(make());
+        } else {
+            hidden_lines += 1;
+        }
+    };
     in_hunk = false;
     remaining_old = 0;
     remaining_new = 0;
@@ -937,10 +963,9 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
         if in_hunk {
             if line.starts_with("diff --git ") {
                 if multi_file && let Some(dst) = extract_diff_git_dest(line) {
-                    diff_lines.push(DiffPreviewLine::Hunk(format!(
-                        "── {} ──",
-                        sanitize_single_line(dst)
-                    )));
+                    push_diff(&|| {
+                        DiffPreviewLine::Hunk(format!("── {} ──", sanitize_single_line(dst)))
+                    });
                 }
                 in_hunk = false;
                 remaining_old = 0;
@@ -950,7 +975,7 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
             if line.starts_with("@@") {
                 (remaining_old, remaining_new) =
                     parse_hunk_counts(line).unwrap_or((usize::MAX, usize::MAX));
-                diff_lines.push(DiffPreviewLine::Hunk(sanitize_terminal_text(line)));
+                push_diff(&|| DiffPreviewLine::Hunk(sanitize_terminal_text(line)));
                 if remaining_old == 0 && remaining_new == 0 {
                     in_hunk = false;
                 }
@@ -960,7 +985,7 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
                 in_hunk = false;
                 remaining_old = 0;
                 remaining_new = 0;
-                diff_lines.push(DiffPreviewLine::Hunk(sanitize_terminal_text(line)));
+                push_diff(&|| DiffPreviewLine::Hunk(sanitize_terminal_text(line)));
                 continue;
             }
             if line.starts_with("... (") && line.contains("truncated at ") {
@@ -968,25 +993,24 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
                 remaining_old = 0;
                 remaining_new = 0;
                 let clean = line.trim_start_matches("... ");
-                diff_lines.push(DiffPreviewLine::Hunk(format!(
-                    "… {}",
-                    sanitize_terminal_text(clean)
-                )));
+                push_diff(&|| {
+                    DiffPreviewLine::Hunk(format!("… {}", sanitize_terminal_text(clean)))
+                });
                 continue;
             }
             if let Some(rest) = line.strip_prefix('+') {
                 remaining_new = remaining_new.saturating_sub(1);
-                diff_lines.push(DiffPreviewLine::Added(sanitize_terminal_text(rest)));
+                push_diff(&|| DiffPreviewLine::Added(sanitize_terminal_text(rest)));
             } else if let Some(rest) = line.strip_prefix('-') {
                 remaining_old = remaining_old.saturating_sub(1);
-                diff_lines.push(DiffPreviewLine::Removed(sanitize_terminal_text(rest)));
+                push_diff(&|| DiffPreviewLine::Removed(sanitize_terminal_text(rest)));
             } else {
                 if line.starts_with(' ') || line.is_empty() {
                     remaining_old = remaining_old.saturating_sub(1);
                     remaining_new = remaining_new.saturating_sub(1);
                 }
                 let clean = line.strip_prefix(' ').unwrap_or(line);
-                diff_lines.push(DiffPreviewLine::Context(sanitize_terminal_text(clean)));
+                push_diff(&|| DiffPreviewLine::Context(sanitize_terminal_text(clean)));
             }
             if remaining_old == 0 && remaining_new == 0 {
                 in_hunk = false;
@@ -996,10 +1020,9 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
 
         if line.starts_with("diff --git ") {
             if multi_file && let Some(dst) = extract_diff_git_dest(line) {
-                diff_lines.push(DiffPreviewLine::Hunk(format!(
-                    "── {} ──",
-                    sanitize_single_line(dst)
-                )));
+                push_diff(&|| {
+                    DiffPreviewLine::Hunk(format!("── {} ──", sanitize_single_line(dst)))
+                });
             }
             continue;
         }
@@ -1025,7 +1048,7 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
         }
 
         if line.starts_with("Binary files ") {
-            diff_lines.push(DiffPreviewLine::Hunk(sanitize_terminal_text(line)));
+            push_diff(&|| DiffPreviewLine::Hunk(sanitize_terminal_text(line)));
         } else if line.starts_with("@@") {
             in_hunk = true;
             (remaining_old, remaining_new) =
@@ -1033,24 +1056,22 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
             if remaining_old == 0 && remaining_new == 0 {
                 in_hunk = false;
             }
-            diff_lines.push(DiffPreviewLine::Hunk(sanitize_terminal_text(line)));
+            push_diff(&|| DiffPreviewLine::Hunk(sanitize_terminal_text(line)));
         } else if line.starts_with("... (") && line.contains("truncated at ") {
             let clean = line.trim_start_matches("... ");
-            diff_lines.push(DiffPreviewLine::Hunk(format!(
-                "… {}",
-                sanitize_terminal_text(clean)
-            )));
+            push_diff(&|| DiffPreviewLine::Hunk(format!("… {}", sanitize_terminal_text(clean))));
         } else if let Some(rest) = line.strip_prefix('+') {
-            diff_lines.push(DiffPreviewLine::Added(sanitize_terminal_text(rest)));
+            push_diff(&|| DiffPreviewLine::Added(sanitize_terminal_text(rest)));
         } else if let Some(rest) = line.strip_prefix('-') {
-            diff_lines.push(DiffPreviewLine::Removed(sanitize_terminal_text(rest)));
+            push_diff(&|| DiffPreviewLine::Removed(sanitize_terminal_text(rest)));
         } else {
             let clean = line.strip_prefix(' ').unwrap_or(line);
-            diff_lines.push(DiffPreviewLine::Context(sanitize_terminal_text(clean)));
+            push_diff(&|| DiffPreviewLine::Context(sanitize_terminal_text(clean)));
         }
     }
 
-    (file_count, added, removed, cap_diff_lines(diff_lines))
+    push_truncated_diff_footer(&mut diff_lines, hidden_lines);
+    (file_count, added, removed, diff_lines)
 }
 
 pub(crate) fn build_git_stat_row(path: &str, summary: &str) -> Vec<ToolDisplaySpan> {

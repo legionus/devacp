@@ -71,7 +71,7 @@ pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
         let avail_len = available.len();
         if oversized || buf.len() + avail_len > max_bytes {
             oversized = true;
-            buf.clear();
+            buf = Vec::new();
         } else {
             buf.extend_from_slice(available);
         }
@@ -116,7 +116,7 @@ pub fn read_bounded_line_sync<R: std::io::BufRead>(
         let avail_len = available.len();
         if oversized || buf.len() + avail_len > max_bytes {
             oversized = true;
-            buf.clear();
+            buf = Vec::new();
         } else {
             buf.extend_from_slice(available);
         }

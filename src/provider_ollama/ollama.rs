@@ -12,6 +12,7 @@ use tokio::sync::watch;
 
 pub(crate) const MIN_DEFAULT_NUM_CTX: u32 = 32_768;
 pub(crate) const MAX_NDJSON_LINE_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_ACCUMULATED_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -788,10 +789,30 @@ impl OllamaClient {
     }
 }
 
+fn push_bounded(dst: &mut String, chunk: &str, max_bytes: usize) {
+    if dst.len() >= max_bytes {
+        return;
+    }
+    let remaining = max_bytes - dst.len();
+    if chunk.len() <= remaining {
+        dst.push_str(chunk);
+        return;
+    }
+    let mut end = remaining;
+    while end > 0 && !chunk.is_char_boundary(end) {
+        end -= 1;
+    }
+    if let Some(prefix) = chunk.get(..end) {
+        dst.push_str(prefix);
+    }
+}
+
 fn apply_delta(delta: &StreamDelta, result: &mut OllamaTurnResult) {
     match delta {
-        StreamDelta::Thinking(t) => result.thinking.push_str(t),
-        StreamDelta::Text(t) => result.content.push_str(t),
+        StreamDelta::Thinking(t) => {
+            push_bounded(&mut result.thinking, t, MAX_ACCUMULATED_TEXT_BYTES);
+        }
+        StreamDelta::Text(t) => push_bounded(&mut result.content, t, MAX_ACCUMULATED_TEXT_BYTES),
     }
 }
 

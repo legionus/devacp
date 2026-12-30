@@ -1502,15 +1502,23 @@ fn check_accel_available(accel: QemuAccel) -> Result<()> {
 }
 
 fn read_console_tail(path: &Path, max_bytes: usize) -> String {
-    let Ok(bytes) = std::fs::read(path) else {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let Ok(mut file) = std::fs::File::open(path) else {
         return String::new();
     };
-    let slice = if bytes.len() > max_bytes {
-        bytes.get(bytes.len() - max_bytes..).unwrap_or(&bytes)
-    } else {
-        &bytes
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return String::new();
     };
-    String::from_utf8_lossy(slice).trim().to_string()
+    let start = len.saturating_sub(max_bytes as u64);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut bytes = Vec::with_capacity((len - start).min(max_bytes as u64) as usize);
+    if file.take(max_bytes as u64).read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes).trim().to_string()
 }
 
 fn prepare_qemu_logs(env_name: &str) -> Result<(PathBuf, PathBuf, PathBuf)> {

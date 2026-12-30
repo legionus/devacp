@@ -1742,36 +1742,95 @@ fn sandbox_log_targets(
     }
 }
 
-fn read_new_log_bytes(path: &std::path::Path, offset: &mut u64) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom, Write};
+struct StreamLogOutcome {
+    wrote_any: bool,
+    ended_with_newline: bool,
+}
 
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
+fn stream_new_log_bytes(
+    path: &std::path::Path,
+    offset: &mut u64,
+    writer: &mut impl std::io::Write,
+    header: Option<&str>,
+) -> StreamLogOutcome {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut outcome = StreamLogOutcome {
+        wrote_any: false,
+        ended_with_newline: false,
+    };
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return outcome;
+    };
+    let Ok(meta) = file.metadata() else {
+        return outcome;
+    };
+    let len = meta.len();
     if len < *offset {
         *offset = 0;
     }
     if len == *offset {
-        return None;
+        return outcome;
     }
-    file.seek(SeekFrom::Start(*offset)).ok()?;
-    let mut raw = Vec::new();
+    if file.seek(SeekFrom::Start(*offset)).is_err() {
+        return outcome;
+    }
+
+    let mut carry: Vec<u8> = Vec::with_capacity(4);
     let mut buf = [0u8; 8192];
+    let mut header_written = false;
     while let Ok(n) = file.read(&mut buf) {
         if n == 0 {
             break;
         }
-        if let Some(chunk) = buf.get(..n) {
-            raw.extend_from_slice(chunk);
+        let Some(chunk) = buf.get(..n) else {
+            break;
+        };
+        let combined_storage;
+        let slice = if carry.is_empty() {
+            chunk
+        } else {
+            let mut tmp = Vec::with_capacity(carry.len() + chunk.len());
+            tmp.extend_from_slice(&carry);
+            tmp.extend_from_slice(chunk);
+            carry.clear();
+            combined_storage = tmp;
+            combined_storage.as_slice()
+        };
+        let valid_len = crate::util::trim_incomplete_utf8_tail(slice);
+        if valid_len > 0
+            && let Some(valid) = slice.get(..valid_len)
+        {
+            if !header_written {
+                if let Some(hdr) = header {
+                    let _ = writer.write_all(hdr.as_bytes());
+                }
+                header_written = true;
+            }
+            let text = String::from_utf8_lossy(valid);
+            let _ = writer.write_all(text.as_bytes());
+            *offset = offset.saturating_add(valid_len as u64);
+            outcome.wrote_any = true;
+            outcome.ended_with_newline = valid.ends_with(b"\n");
+        }
+        if valid_len < slice.len()
+            && let Some(tail) = slice.get(valid_len..)
+        {
+            carry.extend_from_slice(tail);
         }
     }
-    let valid_len = crate::util::trim_incomplete_utf8_tail(&raw);
-    if valid_len == 0 {
-        return None;
+    if outcome.wrote_any {
+        let _ = writer.flush();
     }
-    *offset += valid_len as u64;
-    let out = String::from_utf8_lossy(raw.get(..valid_len).unwrap_or(&[])).into_owned();
-    let _ = std::io::stdout().flush();
-    Some(out)
+    outcome
+}
+
+#[cfg(test)]
+fn read_new_log_bytes(path: &std::path::Path, offset: &mut u64) -> Option<String> {
+    let mut out = Vec::new();
+    let res = stream_new_log_bytes(path, offset, &mut out, None);
+    res.wrote_any
+        .then(|| String::from_utf8_lossy(&out).into_owned())
 }
 
 /// Placeholder names accepted in `devacp sandbox list --format` templates.
@@ -1899,16 +1958,15 @@ async fn run_sandbox_cli(action: SandboxCommands) -> Result<()> {
             let multiple_logs = offsets.len() > 1;
             let mut last_printed_label: Option<&'static str> = None;
 
+            let mut stdout = std::io::stdout();
             for (label, path, off) in &mut offsets {
-                if let Some(chunk) = read_new_log_bytes(path, off)
-                    && !chunk.is_empty()
-                {
-                    if multiple_logs {
-                        println!("==> {sb_name}/{label} ({}) <==", path.display());
-                    }
-                    print!("{chunk}");
-                    if !chunk.ends_with('\n') {
-                        println!();
+                let hdr = multiple_logs
+                    .then(|| format!("==> {sb_name}/{label} ({}) <==\n", path.display()));
+                let res = stream_new_log_bytes(path, off, &mut stdout, hdr.as_deref());
+                if res.wrote_any {
+                    if !res.ended_with_newline {
+                        let _ = std::io::Write::write_all(&mut stdout, b"\n");
+                        let _ = std::io::Write::flush(&mut stdout);
                     }
                     last_printed_label = Some(label);
                 }
@@ -1927,15 +1985,11 @@ async fn run_sandbox_cli(action: SandboxCommands) -> Result<()> {
             tokio::pin!(shutdown);
             loop {
                 for (label, path, off) in &mut offsets {
-                    if let Some(chunk) = read_new_log_bytes(path, off)
-                        && !chunk.is_empty()
-                    {
-                        if multiple_logs && last_printed_label != Some(*label) {
-                            println!("==> {sb_name}/{label} <==");
-                            last_printed_label = Some(*label);
-                        }
-                        print!("{chunk}");
-                        let _ = std::io::Write::flush(&mut std::io::stdout());
+                    let hdr = (multiple_logs && last_printed_label != Some(*label))
+                        .then(|| format!("==> {sb_name}/{label} <==\n"));
+                    let res = stream_new_log_bytes(path, off, &mut stdout, hdr.as_deref());
+                    if res.wrote_any {
+                        last_printed_label = Some(*label);
                     }
                 }
                 tokio::select! {
