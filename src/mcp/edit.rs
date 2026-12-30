@@ -849,9 +849,11 @@ pub(crate) async fn create_edit_checkpoint(
     if repo.is_git
         && let Some(mgr) = checkpoints
     {
-        let mut guard = mgr.lock().await;
-        let cp = guard
-            .ensure_turn_checkpoint(approval_title)
+        let mut guard = Arc::clone(mgr).lock_owned().await;
+        let label = approval_title.to_string();
+        let cp = tokio::task::spawn_blocking(move || guard.ensure_turn_checkpoint(&label))
+            .await
+            .map_err(|e| ToolError::Execution(format!("Checkpoint task failed: {e}")))?
             .map_err(|e| ToolError::Execution(format!("Failed to create git checkpoint: {e}")))?;
         Ok(Some(cp.id))
     } else {

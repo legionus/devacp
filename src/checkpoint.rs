@@ -126,11 +126,19 @@ impl CheckpointManager {
     }
 
     /// Return paths modified externally since `finish_turn()` was called.
+    #[cfg(test)]
     pub(crate) fn detect_external_edits(&self) -> Result<Vec<String>> {
+        if self.post_turn_tree.is_none() {
+            return Ok(Vec::new());
+        }
+        let current_tree = snapshot_working_tree(&self.repo)?;
+        self.detect_external_edits_against(&current_tree)
+    }
+
+    fn detect_external_edits_against(&self, current_tree: &str) -> Result<Vec<String>> {
         let Some(post_tree) = self.post_turn_tree.as_deref() else {
             return Ok(Vec::new());
         };
-        let current_tree = snapshot_working_tree(&self.repo)?;
         if current_tree == post_tree {
             return Ok(Vec::new());
         }
@@ -143,7 +151,7 @@ impl CheckpointManager {
                 "--name-only",
                 "-z",
                 post_tree,
-                &current_tree,
+                current_tree,
             ],
             None,
         )?;
@@ -225,14 +233,13 @@ impl CheckpointManager {
             .ok_or(RollbackError::Empty)?;
         let target = self.entries.get(pos).cloned().ok_or(RollbackError::Empty)?;
 
+        let current_tree = snapshot_working_tree(&self.repo)?;
         if !force {
-            let external = self.detect_external_edits()?;
+            let external = self.detect_external_edits_against(&current_tree)?;
             if !external.is_empty() {
                 return Err(RollbackError::ExternalEditsDetected(external));
             }
         }
-
-        let current_tree = snapshot_working_tree(&self.repo)?;
         let mut restored_files = Vec::new();
         let mut removed_files = Vec::new();
 
@@ -376,18 +383,19 @@ fn snapshot_working_tree(repo: &RepoContext) -> Result<String> {
             repo.root.join(candidate)
         };
         if real_index.is_file() {
+            let real_mtime = std::fs::metadata(&real_index)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1));
             std::fs::copy(&real_index, &tmp_index)
                 .with_context(|| format!("Failed to copy git index '{}'", real_index.display()))?;
-            // Copying `.git/index` gives the temporary index a fresh mtime, which
-            // defeats Git's racy-git protection for same-size edits within the same
-            // timestamp tick. Rewind `tmp_index`'s mtime to 1s past UNIX_EPOCH so Git
-            // treats cached stat entries as potentially racy and hashes changed files.
+            // Preserve `.git/index`'s exact mtime on `tmp_index`: copying creates a
+            // fresh mtime that defeats racy-git checks for same-size edits within the
+            // index's timestamp tick, while rewinding all the way to UNIX_EPOCH would
+            // force `git add -A` to re-hash every file in the repository.
             let _ = std::fs::OpenOptions::new()
                 .write(true)
                 .open(&tmp_index)
-                .and_then(|f| {
-                    f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
-                });
+                .and_then(|f| f.set_modified(real_mtime));
         }
     }
 

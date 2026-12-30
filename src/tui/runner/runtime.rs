@@ -407,7 +407,8 @@ impl RuntimeManager {
 
     pub(crate) async fn finish_active_turn_checkpoint(&self) {
         if let RuntimeState::Ready(rt) = &self.state {
-            rt.checkpoints.lock().await.finish_turn();
+            let mut guard = Arc::clone(&rt.checkpoints).lock_owned().await;
+            let _ = tokio::task::spawn_blocking(move || guard.finish_turn()).await;
         }
     }
 
@@ -417,7 +418,10 @@ impl RuntimeManager {
         let RuntimeState::Ready(rt) = &self.state else {
             return Vec::new();
         };
-        rt.checkpoints.lock().await.inspect_checkpoints()
+        let guard = Arc::clone(&rt.checkpoints).lock_owned().await;
+        tokio::task::spawn_blocking(move || guard.inspect_checkpoints())
+            .await
+            .unwrap_or_default()
     }
 
     pub(crate) async fn rollback_to_checkpoint(
@@ -428,8 +432,10 @@ impl RuntimeManager {
         let RuntimeState::Ready(rt) = &self.state else {
             return Err(RollbackError::Empty);
         };
-        let mut guard = rt.checkpoints.lock().await;
-        guard.rollback_to(checkpoint_id, force)
+        let mut guard = Arc::clone(&rt.checkpoints).lock_owned().await;
+        tokio::task::spawn_blocking(move || guard.rollback_to(checkpoint_id, force))
+            .await
+            .map_err(|e| RollbackError::Other(anyhow::anyhow!("Rollback task failed: {e}")))?
     }
 
     pub(crate) async fn rollback_latest_checkpoint(
