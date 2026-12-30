@@ -1378,7 +1378,8 @@ fn format_symbols_output(
         ]);
         let _ = writeln!(out, "{footer}");
     }
-    out
+    const MAX_SYMBOL_OUTPUT_LINES: usize = 800;
+    truncate_output_lines(out, MAX_SYMBOL_OUTPUT_LINES)
 }
 
 fn format_symbol_list(
@@ -1460,6 +1461,25 @@ fn read_context_section(
             ));
         }
         let spec = format!("{rev}:{rel_path}");
+        let obj_type = repo
+            .run_git(&["cat-file", "-t", &spec])
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+        let obj_type = obj_type.trim();
+        if obj_type != "blob" {
+            return Err(ToolError::Execution(format!(
+                "Git object '{display_label}' at '{rev}' is a {obj_type}, not a file (blob)"
+            )));
+        }
+        let obj_size_str = repo
+            .run_git(&["cat-file", "-s", &spec])
+            .map_err(|e| ToolError::Execution(e.to_string()))?;
+        if let Ok(obj_size) = obj_size_str.trim().parse::<u64>()
+            && obj_size > MAX_READ_FILE_BYTES
+        {
+            return Err(ToolError::Execution(format!(
+                "File '{display_label}' ({obj_size} bytes) exceeds maximum read limit of {MAX_READ_FILE_BYTES} bytes"
+            )));
+        }
         let raw = repo
             .run_git(&["show", "--no-ext-diff", "--no-textconv", &spec])
             .map_err(|e| ToolError::Execution(e.to_string()))?;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use anyhow::{Context, Result, anyhow};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -595,6 +595,17 @@ impl RepoContext {
         stdin_data: Option<&[u8]>,
         allow_hooks: bool,
     ) -> Result<String> {
+        self.run_git_inner(args, env, stdin_data, allow_hooks, MAX_GIT_STDOUT_BYTES)
+    }
+
+    fn run_git_inner(
+        &self,
+        args: &[&str],
+        env: &[(&str, &std::ffi::OsStr)],
+        stdin_data: Option<&[u8]>,
+        allow_hooks: bool,
+        max_stdout_bytes: usize,
+    ) -> Result<String> {
         if !self.is_git {
             return Err(anyhow!(
                 "Directory '{}' is not a git repository",
@@ -613,18 +624,35 @@ impl RepoContext {
         cmd.args(args)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_EDITOR", ":")
+            .stdin(if stdin_data.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let output = if let Some(bytes) = stdin_data {
-            let mut child = cmd
-                .stdin(Stdio::piped())
-                .spawn()
-                .with_context(|| format!("Failed to spawn git {args:?}"))?;
-            let stdin = child.stdin.take();
-            let mut write_err: Option<std::io::Error> = None;
-            let output = std::thread::scope(|s| {
-                let writer = s.spawn(|| {
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("Failed to spawn git {args:?}"))?;
+        let stdin = child.stdin.take();
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("git stdout unavailable"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow!("git stderr unavailable"))?;
+
+        let mut stdout_buf: Vec<u8> = Vec::new();
+        let mut stderr_buf: Vec<u8> = Vec::new();
+        let mut stdout_overflowed = false;
+        let mut write_err: Option<std::io::Error> = None;
+
+        let status = std::thread::scope(|s| {
+            let writer = stdin_data.map(|bytes| {
+                s.spawn(move || {
                     if let Some(mut handle) = stdin
                         && let Err(err) = handle.write_all(bytes)
                         && err.kind() != std::io::ErrorKind::BrokenPipe
@@ -632,27 +660,58 @@ impl RepoContext {
                         return Some(err);
                     }
                     None
-                });
-                let wait_res = child.wait_with_output();
-                if let Ok(err) = writer.join() {
-                    write_err = err;
-                }
-                wait_res
-            })
-            .with_context(|| format!("Failed to wait for git {args:?}"))?;
-            if let Some(err) = write_err {
-                return Err(err).with_context(|| format!("Failed to write stdin for git {args:?}"));
-            }
-            output
-        } else {
-            cmd.stdin(Stdio::null())
-                .output()
-                .with_context(|| format!("Failed to execute git {args:?}"))?
-        };
+                })
+            });
+            let stderr_reader =
+                s.spawn(move || read_bounded_and_drain(stderr, MAX_GIT_STDERR_BYTES));
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let mut chunk = [0u8; 8192];
+            loop {
+                match stdout.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if stdout_buf.len().saturating_add(n) > max_stdout_bytes {
+                            stdout_overflowed = true;
+                            drop(stdout);
+                            let _ = child.kill();
+                            break;
+                        }
+                        if let Some(data) = chunk.get(..n) {
+                            stdout_buf.extend_from_slice(data);
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+
+            let wait_res = child.wait();
+            if let Some(handle) = writer
+                && let Ok(err) = handle.join()
+            {
+                write_err = err;
+            }
+            if let Ok(bytes) = stderr_reader.join() {
+                stderr_buf = bytes;
+            }
+            wait_res
+        })
+        .with_context(|| format!("Failed to wait for git {args:?}"))?;
+
+        if stdout_overflowed {
+            return Err(anyhow!(
+                "git {} output exceeded maximum capture limit of {} bytes",
+                args.join(" "),
+                max_stdout_bytes
+            ));
+        }
+        if let Some(err) = write_err {
+            return Err(err).with_context(|| format!("Failed to write stdin for git {args:?}"));
+        }
+
+        if !status.success() {
+            let stderr = String::from_utf8_lossy(&stderr_buf).trim().to_string();
+            let stdout = String::from_utf8_lossy(&stdout_buf).trim().to_string();
             let detail = match (stderr.is_empty(), stdout.is_empty()) {
                 (false, _) => stderr,
                 (true, false) => stdout,
@@ -661,11 +720,11 @@ impl RepoContext {
             return Err(anyhow!(
                 "git {} failed (code {:?}): {}",
                 args.join(" "),
-                output.status.code(),
+                status.code(),
                 detail
             ));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok(String::from_utf8_lossy(&stdout_buf).into_owned())
     }
 
     /// Count modified/untracked and deleted working-tree entries via `git status --porcelain=v1`.
@@ -861,6 +920,30 @@ fn lexical_normalize(path: &Path) -> PathBuf {
                 }
             }
             Component::Normal(s) => out.push(s),
+        }
+    }
+    out
+}
+
+const MAX_GIT_STDOUT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_GIT_STDERR_BYTES: usize = 256 * 1024;
+
+fn read_bounded_and_drain(mut reader: impl Read, max_bytes: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if out.len() < max_bytes {
+                    let take = n.min(max_bytes - out.len());
+                    if let Some(data) = chunk.get(..take) {
+                        out.extend_from_slice(data);
+                    }
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
         }
     }
     out

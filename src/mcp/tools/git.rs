@@ -312,7 +312,7 @@ impl ToolRegistry {
             }
         };
         Ok(ToolExecOutput::simple(
-            out,
+            truncate_output_lines(out, 400),
             ToolDisplay {
                 tool: "git status".to_string(),
                 summary,
@@ -653,7 +653,7 @@ impl ToolRegistry {
             }
         };
         Ok(ToolExecOutput::simple(
-            log,
+            truncate_output_lines(log, 400),
             ToolDisplay {
                 tool: "git log".to_string(),
                 summary: None,
