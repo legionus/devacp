@@ -535,18 +535,22 @@ fn require_job_arg_id(id: Option<&str>, op_name: &str) -> Result<String, ToolErr
 }
 
 fn bounded_stream_tail(clean: &str) -> Vec<String> {
-    let mut lines: Vec<String> = clean.lines().map(ToString::to_string).collect();
-    while lines.first().is_some_and(|l| l.trim().is_empty()) {
-        lines.remove(0);
+    let mut rev_iter = clean.lines().rev().skip_while(|l| l.trim().is_empty());
+    let mut tail: Vec<&str> = Vec::with_capacity(MAX_DISPLAY_STREAM_LINES);
+    for _ in 0..MAX_DISPLAY_STREAM_LINES {
+        let Some(line) = rev_iter.next() else {
+            break;
+        };
+        tail.push(line);
     }
-    while lines.last().is_some_and(|l| l.trim().is_empty()) {
-        lines.pop();
+    let has_earlier_non_blank =
+        tail.last().is_some_and(|l| l.trim().is_empty()) && rev_iter.any(|l| !l.trim().is_empty());
+    if !has_earlier_non_blank {
+        while tail.last().is_some_and(|l| l.trim().is_empty()) {
+            tail.pop();
+        }
     }
-    if lines.len() > MAX_DISPLAY_STREAM_LINES {
-        let start = lines.len() - MAX_DISPLAY_STREAM_LINES;
-        lines.drain(..start);
-    }
-    lines
+    tail.into_iter().rev().map(ToString::to_string).collect()
 }
 
 impl ToolRegistry {
