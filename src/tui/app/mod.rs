@@ -939,6 +939,8 @@ pub(crate) struct AppState {
     pub slash_popup: Option<SlashCompleteState>,
     /// Fuzzy matcher for `@path` file autocomplete in chat input.
     pub file_matcher: FileMatcher,
+    /// Async completion channel for background `FileMatcher` indexing.
+    pub(crate) file_index_tx: Option<tokio::sync::mpsc::Sender<file_complete::FileIndexResult>>,
     /// Live state of the `@path` autocomplete popup (`None` when closed).
     pub file_popup: Option<FileCompleteState>,
     /// Cursor position requested by the last render pass (absolute screen
@@ -1331,6 +1333,7 @@ impl AppState {
             slash_matcher,
             slash_popup: None,
             file_matcher: FileMatcher::new(),
+            file_index_tx: None,
             file_popup: None,
             cursor_pos: None,
             msg_sanitizer: TerminalSanitizer::new(),
@@ -2058,7 +2061,30 @@ impl AppState {
             self.file_popup = None;
             return;
         };
-        self.file_matcher.ensure_loaded(&self.repo.root);
+        if let Some(tx) = self.file_index_tx.clone() {
+            if let Some((root, generation)) = self.file_matcher.begin_async_load(&self.repo.root) {
+                let root_clone = root.clone();
+                tokio::spawn(async move {
+                    let files = tokio::task::spawn_blocking(move || {
+                        file_complete::build_indexed_files(
+                            &root_clone,
+                            file_complete::MAX_INDEXED_FILES,
+                        )
+                    })
+                    .await
+                    .unwrap_or_default();
+                    let _ = tx
+                        .send(file_complete::FileIndexResult {
+                            root,
+                            generation,
+                            files,
+                        })
+                        .await;
+                });
+            }
+        } else {
+            self.file_matcher.ensure_loaded(&self.repo.root);
+        }
         let matches = self.file_matcher.match_indices(&query);
         if matches.is_empty() {
             self.file_popup = None;

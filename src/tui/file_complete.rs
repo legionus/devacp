@@ -7,7 +7,7 @@
 //! and never descending into `.git/`). Tab/Enter replaces the active `@token`.
 
 use ignore::WalkBuilder;
-use nucleo_matcher::{Config, Matcher, Utf32Str};
+use nucleo_matcher::{Config, Matcher, Utf32Str, Utf32String};
 use std::path::{Path, PathBuf};
 
 /// Maximum number of visible file suggestion rows in the floating popup.
@@ -86,28 +86,57 @@ pub(crate) fn collect_repo_files(repo_root: &Path, max_files: usize) -> Vec<Stri
     files
 }
 
+/// Pre-converted repository path ready for repeated fuzzy matching without
+/// re-decoding UTF-8 into UTF-32 on every keystroke.
+pub(crate) struct IndexedFile {
+    path: String,
+    utf32: Utf32String,
+}
+
+/// Result delivered by the background `FileMatcher` indexing task.
+pub(crate) struct FileIndexResult {
+    pub(crate) root: PathBuf,
+    pub(crate) generation: u64,
+    pub(crate) files: Vec<IndexedFile>,
+}
+
+/// Collect up to `max_files` repository paths and precompute their `Utf32String` forms.
+pub(crate) fn build_indexed_files(repo_root: &Path, max_files: usize) -> Vec<IndexedFile> {
+    collect_repo_files(repo_root, max_files)
+        .into_iter()
+        .map(|path| {
+            let utf32 = Utf32String::from(path.as_str());
+            IndexedFile { path, utf32 }
+        })
+        .collect()
+}
+
 /// Fuzzy matcher over lazily indexed repository file paths.
 pub(crate) struct FileMatcher {
     loaded_root: Option<PathBuf>,
-    files: Vec<String>,
+    loading_root: Option<PathBuf>,
+    generation: u64,
+    files: Vec<IndexedFile>,
     matcher: Matcher,
     needle_buf: Vec<char>,
-    haystack_buf: Vec<char>,
 }
 
 impl FileMatcher {
     pub(crate) fn new() -> Self {
         Self {
             loaded_root: None,
+            loading_root: None,
+            generation: 0,
             files: Vec::new(),
             matcher: Matcher::new(Config::DEFAULT.match_paths()),
             needle_buf: Vec::new(),
-            haystack_buf: Vec::new(),
         }
     }
 
     pub(crate) fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.loaded_root = None;
+        self.loading_root = None;
         self.files.clear();
     }
 
@@ -115,8 +144,36 @@ impl FileMatcher {
         if self.loaded_root.as_deref() == Some(repo_root) {
             return;
         }
-        self.files = collect_repo_files(repo_root, MAX_INDEXED_FILES);
+        self.generation = self.generation.wrapping_add(1);
+        self.loading_root = None;
+        self.files = build_indexed_files(repo_root, MAX_INDEXED_FILES);
         self.loaded_root = Some(repo_root.to_path_buf());
+    }
+
+    pub(crate) fn begin_async_load(&mut self, repo_root: &Path) -> Option<(PathBuf, u64)> {
+        if self.loaded_root.as_deref() == Some(repo_root)
+            || self.loading_root.as_deref() == Some(repo_root)
+        {
+            return None;
+        }
+        self.generation = self.generation.wrapping_add(1);
+        self.loaded_root = None;
+        self.files.clear();
+        let root = repo_root.to_path_buf();
+        self.loading_root = Some(root.clone());
+        Some((root, self.generation))
+    }
+
+    pub(crate) fn apply_loaded(&mut self, result: FileIndexResult) -> bool {
+        if result.generation != self.generation
+            || self.loading_root.as_deref() != Some(result.root.as_path())
+        {
+            return false;
+        }
+        self.loading_root = None;
+        self.loaded_root = Some(result.root);
+        self.files = result.files;
+        true
     }
 
     pub(crate) fn match_indices(&mut self, query: &str) -> Vec<usize> {
@@ -125,9 +182,8 @@ impl FileMatcher {
         }
         let needle_str = Utf32Str::new(query, &mut self.needle_buf);
         let mut scored: Vec<(u16, usize)> = Vec::new();
-        for (idx, path) in self.files.iter().enumerate() {
-            let haystack = Utf32Str::new(path, &mut self.haystack_buf);
-            if let Some(score) = self.matcher.fuzzy_match(haystack, needle_str) {
+        for (idx, entry) in self.files.iter().enumerate() {
+            if let Some(score) = self.matcher.fuzzy_match(entry.utf32.slice(..), needle_str) {
                 scored.push((score, idx));
             }
         }
@@ -137,7 +193,7 @@ impl FileMatcher {
     }
 
     pub(crate) fn path(&self, idx: usize) -> Option<&str> {
-        self.files.get(idx).map(String::as_str)
+        self.files.get(idx).map(|f| f.path.as_str())
     }
 }
 

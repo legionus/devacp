@@ -796,6 +796,9 @@ async fn event_loop(
     tick_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut sigterm = crate::util::SigtermWatcher::new();
     let (perm_expired_tx, mut perm_expired_rx) = mpsc::channel::<()>(64);
+    let (file_index_tx, mut file_index_rx) =
+        mpsc::channel::<crate::tui::file_complete::FileIndexResult>(4);
+    app.file_index_tx = Some(file_index_tx);
     let (agent_probe_tx, mut agent_probe_rx) = mpsc::channel::<(u64, ProbeSnapshot)>(8);
     let mut agent_probe_seq: u64 = 0;
     let mut active_agent_probe_id: Option<u64> = None;
@@ -970,6 +973,13 @@ async fn event_loop(
                     dirty = true;
                     immediate_draw = true;
                     items_dirty = true;
+                }
+            }
+            Some(res) = file_index_rx.recv() => {
+                if app.file_matcher.apply_loaded(res) {
+                    app.refresh_file_popup();
+                    dirty = true;
+                    immediate_draw = true;
                 }
             }
             maybe_probe = agent_probe_rx.recv() => {
@@ -1262,6 +1272,7 @@ async fn event_loop(
         }
     }
 
+    app.file_index_tx = None;
     Ok(())
 }
 
