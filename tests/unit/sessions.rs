@@ -2470,3 +2470,22 @@ fn migrates_v6_fts_tables_to_v7_with_rowid_tracking_and_preserves_data() {
         "expected composite prompt index in query plan, got: {plan:?}"
     );
 }
+
+#[tokio::test]
+async fn run_blocking_executes_store_ops_and_propagates_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("async.db");
+    let store = SessionStore::open(db_path).unwrap();
+
+    let count = store
+        .run_blocking(|s| Ok(s.list_all_repos()?.len()))
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+
+    let err = store
+        .run_blocking(|_| Err::<(), _>(anyhow::anyhow!("boom")))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("boom"));
+}

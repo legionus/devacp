@@ -5035,3 +5035,47 @@ fn try_recv_runtime_helpers_return_none_when_not_ready() {
     assert!(super::runtime::try_recv_acp_event(&mut state).is_none());
     assert!(super::runtime::try_recv_mcp_tool_event(&mut state).is_none());
 }
+
+#[tokio::test]
+async fn build_attachment_from_path_async_encodes_file_and_blocks_git_and_oversized() {
+    use crate::acp::types::PromptCapabilities;
+
+    let tmp = tempfile::tempdir().unwrap();
+    crate::test_support::run_git(tmp.path(), &["init", "-q"]);
+    let file_path = tmp.path().join("note.txt");
+    std::fs::write(&file_path, "hello async attach").unwrap();
+    let repo = RepoContext::discover(Some(tmp.path())).unwrap();
+    let caps = PromptCapabilities {
+        embedded_context: true,
+        ..Default::default()
+    };
+
+    let att = super::actions::build_attachment_from_path_async(
+        repo.clone(),
+        "note.txt".into(),
+        caps.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(att.label.contains("note.txt"));
+
+    // Reject .git/ internals.
+    assert!(
+        super::actions::build_attachment_from_path_async(
+            repo.clone(),
+            ".git/config".into(),
+            caps.clone()
+        )
+        .await
+        .is_err()
+    );
+
+    // Reject oversized file (> MAX_ATTACH_BYTES).
+    let big = tmp.path().join("big.txt");
+    std::fs::write(&big, vec![b'x'; super::actions::MAX_ATTACH_BYTES + 1]).unwrap();
+    assert!(
+        super::actions::build_attachment_from_path_async(repo, "big.txt".into(), caps)
+            .await
+            .is_err()
+    );
+}

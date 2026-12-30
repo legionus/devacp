@@ -116,3 +116,35 @@ fn bytes_to_string_lossy_handles_valid_and_invalid_utf8() {
     let invalid = vec![b'o', b'k', 0xFF, b'!'];
     assert_eq!(bytes_to_string_lossy(invalid), "ok\u{FFFD}!");
 }
+
+#[tokio::test]
+async fn async_log_sink_flushes_on_eof_and_early_cancellation() {
+    use tokio::io::AsyncWriteExt;
+
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    let path = tmp.path().to_path_buf();
+
+    // Truncate writes fresh content and flushes on EOF.
+    let sink = open_async_log_truncate(&path).await.unwrap();
+    let (bytes, truncated) =
+        read_bounded_stream_to_log_cancellable(&mut b"first\n".as_slice(), 128, Some(sink), None)
+            .await
+            .unwrap();
+    assert!(!truncated);
+    assert_eq!(bytes, b"first\n");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\n");
+
+    // Append preserves previous content and flushes buffered chunks on cancel.
+    let append_sink = open_async_log_append(&path).await.unwrap();
+    let (mut tx_pipe, mut rx_pipe) = tokio::io::duplex(64);
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let reader_task = tokio::spawn(async move {
+        read_bounded_stream_to_log_cancellable(&mut rx_pipe, 128, Some(append_sink), Some(stop_rx))
+            .await
+    });
+    tx_pipe.write_all(b"second\n").await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let _ = stop_tx.send(());
+    let _ = reader_task.await.unwrap().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "first\nsecond\n");
+}
