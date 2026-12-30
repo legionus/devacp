@@ -222,3 +222,42 @@ fn store_enforces_total_cached_line_cap_and_keeps_new_block() {
     assert!(cache.get(1).is_none());
     assert!(cache.get(2).is_some());
 }
+
+#[test]
+fn tool_group_slots_cache_tracks_mode_and_invalidates_on_mutations() {
+    use super::ToolGroupSlot;
+    let mut cache = TranscriptRenderCache::new();
+    let theme = Theme::default();
+    cache.sync_key(80, true, MessageFormat::Markdown, 8, 6, &theme);
+    cache.sync_len(3);
+
+    assert!(!cache.has_tool_group_slots(true));
+    cache.store_tool_group_slots(
+        true,
+        vec![
+            ToolGroupSlot::GroupHeader {
+                count: 2,
+                reads: 2,
+                searches: 0,
+                other: 0,
+            },
+            ToolGroupSlot::FoldedMember,
+            ToolGroupSlot::Normal,
+        ],
+    );
+    assert!(cache.has_tool_group_slots(true));
+    assert!(!cache.has_tool_group_slots(false));
+    assert_eq!(cache.tool_group_slot(true, 1), ToolGroupSlot::FoldedMember);
+    assert_eq!(cache.tool_group_slot(false, 1), ToolGroupSlot::Normal);
+
+    // invalidate_item clears cached slots.
+    cache.invalidate_item(0);
+    assert!(!cache.has_tool_group_slots(true));
+
+    // sync_len with unchanged length preserves slots; changed length clears them.
+    cache.store_tool_group_slots(true, vec![ToolGroupSlot::FoldedMember; 3]);
+    cache.sync_len(3);
+    assert!(cache.has_tool_group_slots(true));
+    cache.sync_len(4);
+    assert!(!cache.has_tool_group_slots(true));
+}

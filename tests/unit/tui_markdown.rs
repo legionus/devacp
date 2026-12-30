@@ -269,3 +269,40 @@ fn detects_closed_vs_unclosed_fenced_code_blocks_and_skips_caching_streaming() {
         closed_body
     ));
 }
+
+#[test]
+fn shrink_table_widths_water_fills_and_append_merged_str_coalesces_spans() {
+    // Exact fit leaves widths untouched.
+    let mut exact = vec![10, 20, 30];
+    shrink_table_widths(&mut exact, 60);
+    assert_eq!(exact, vec![10, 20, 30]);
+
+    // Single wide column absorbs all excess without touching narrow columns.
+    let mut wide = vec![5, 100, 5];
+    shrink_table_widths(&mut wide, 40);
+    assert_eq!(wide, vec![5, 30, 5]);
+
+    // Tied widest columns share the reduction evenly.
+    let mut tied = vec![4, 50, 50];
+    shrink_table_widths(&mut tied, 64);
+    assert_eq!(tied, vec![4, 30, 30]);
+
+    // Extreme cell width shrinks immediately in O(ncols log ncols).
+    let mut huge = vec![100_000, 10, 5];
+    shrink_table_widths(&mut huge, 25);
+    assert_eq!(huge.iter().sum::<usize>(), 25);
+    assert_eq!(huge[1], 10);
+    assert_eq!(huge[2], 5);
+
+    // append_merged_str merges adjacent same-style text and splits on style change.
+    let mut spans = Vec::new();
+    let s1 = Style::default();
+    let s2 = Style::default().add_modifier(Modifier::BOLD);
+    append_merged_str(&mut spans, "a", s1);
+    append_merged_str(&mut spans, "b", s1);
+    append_merged_str(&mut spans, "", s1);
+    append_merged_str(&mut spans, "c", s2);
+    assert_eq!(spans.len(), 2);
+    assert_eq!(spans[0].content.as_ref(), "ab");
+    assert_eq!(spans[1].content.as_ref(), "c");
+}

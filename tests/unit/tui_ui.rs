@@ -6059,3 +6059,115 @@ fn highlight_search_matches_across_span_boundaries() {
     assert_eq!(matched_text, "foobar");
     assert_eq!(unmatched_body, " baz");
 }
+
+#[test]
+fn index_missing_repos_cache_and_modal_render_caches_and_lazy_offscreen_resize() {
+    use crate::acp::types::{
+        AcpDiffContent, PermissionRequest, PermissionToolCall, PlanContent, PlanState,
+    };
+    use crate::tui::app::ActiveModal;
+
+    let (tmp, mut app) = make_test_app();
+    let missing_path = tmp.path().join("does-not-exist-repo");
+    let existing_path = tmp.path();
+
+    // IndexState::refresh_missing_repos caches missing paths once.
+    app.index.memory_rows.push(crate::sessions::MemorySummary {
+        id: 1,
+        repo_root: missing_path.to_string_lossy().into_owned(),
+        repo_name: "gone".into(),
+        key: "k".into(),
+        title: "t".into(),
+        snippet: "s".into(),
+        source: crate::sessions::MemorySource::User,
+        agent: "a".into(),
+        created_ts: 1,
+        updated_ts: 1,
+        tags: Vec::new(),
+    });
+    app.index.memory_rows.push(crate::sessions::MemorySummary {
+        id: 2,
+        repo_root: existing_path.to_string_lossy().into_owned(),
+        repo_name: "here".into(),
+        key: "k2".into(),
+        title: "t2".into(),
+        snippet: "s2".into(),
+        source: crate::sessions::MemorySource::User,
+        agent: "a".into(),
+        created_ts: 1,
+        updated_ts: 1,
+        tags: Vec::new(),
+    });
+    app.index.refresh_missing_repos();
+    assert!(
+        app.index
+            .missing_repos
+            .contains(&missing_path.to_string_lossy().into_owned())
+    );
+    assert!(
+        !app.index
+            .missing_repos
+            .contains(&existing_path.to_string_lossy().into_owned())
+    );
+
+    // Offscreen height estimation avoids materializing far-offscreen blocks on resize.
+    app.items.clear();
+    for i in 0..80 {
+        app.items.push(ChatItem::user(format!("msg {i}")));
+    }
+    let backend = TestBackend::new(80, 10);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    assert!(app.transcript_cache.get(0).is_none());
+    assert!(app.transcript_cache.get(79).is_some());
+
+    // Plan banner markdown cache populates and updates on width change.
+    app.plan_banner_mode = crate::config::PlanBannerMode::Expanded;
+    app.plans.push(PlanState {
+        plan_id: "p1".into(),
+        completed: false,
+        content: PlanContent::Markdown {
+            content: "# Heading\n- item".into(),
+            path: None,
+        },
+    });
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    assert!(app.ui_caches.plan_banner_md.is_some());
+    let first_w = app.ui_caches.plan_banner_md.as_ref().unwrap().width;
+    let mut wider_term = Terminal::new(TestBackend::new(100, 10)).unwrap();
+    wider_term.draw(|f| render(f, &mut app)).unwrap();
+    assert_ne!(
+        app.ui_caches.plan_banner_md.as_ref().unwrap().width,
+        first_w
+    );
+
+    // Permission diff cache populates.
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    app.modal = Some(ActiveModal::Permission {
+        req: PermissionRequest {
+            session_id: None,
+            tool_call: PermissionToolCall {
+                title: Some("edit".into()),
+                diffs: vec![AcpDiffContent {
+                    path: "a.rs".into(),
+                    old_text: Some("old\n".into()),
+                    new_text: "new\n".into(),
+                }],
+                ..Default::default()
+            },
+            options: Vec::new(),
+        },
+        reply: Some(tx),
+        selected: 0,
+        scroll: 0,
+        reason_input: None,
+        is_acp: false,
+    });
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    assert!(app.ui_caches.permission_diff.is_some());
+
+    // Help modal cache populates and survives scroll.
+    app.modal = Some(ActiveModal::Help);
+    terminal.draw(|f| render(f, &mut app)).unwrap();
+    assert!(app.ui_caches.help_modal.is_some());
+}
