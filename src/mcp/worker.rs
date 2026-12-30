@@ -13,8 +13,8 @@
 use crate::agents::build_config::AgentBuildConfig;
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
 use crate::lifecycle::{
-    DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW, PodmanContainerWatcher, ProcessWatcher,
-    RestartBudget,
+    ContainerExit, DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW, PodmanContainerWatcher,
+    ProcessExit, ProcessWatcher, RestartBudget, format_exit_status,
 };
 use crate::mcp::edit::{
     PreparedFileOp, PreparedWrite, RepoEditArgs, apply_prepared_ops_blocking, prepare_repo_edit,
@@ -32,12 +32,13 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 pub(crate) const WORKER_TOOL_NAMES: &[&str] = &[
@@ -351,11 +352,25 @@ impl LiveWorkerInstance {
         R: AsyncBufRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        Self::from_io_with_watchers(reader, writer, None, None)
+    }
+
+    #[cfg(test)]
+    fn from_io_with_watchers<R, W>(
+        reader: R,
+        writer: W,
+        process_watcher: Option<ProcessWatcher>,
+        podman_watcher: Option<PodmanContainerWatcher>,
+    ) -> Self
+    where
+        R: AsyncBufRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         Self {
             reader: Box::new(reader),
             writer: Some(Box::new(writer)),
-            process_watcher: None,
-            podman_watcher: None,
+            process_watcher,
+            podman_watcher,
             stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
             stderr_task: None,
             container_name: None,
@@ -431,6 +446,20 @@ impl LiveWorkerInstance {
                 );
             }
         }
+    }
+
+    fn subscribe_watchers(
+        &self,
+    ) -> (
+        Option<watch::Receiver<Option<ProcessExit>>>,
+        Option<watch::Receiver<Option<ContainerExit>>>,
+    ) {
+        (
+            self.process_watcher.as_ref().map(ProcessWatcher::subscribe),
+            self.podman_watcher
+                .as_ref()
+                .map(PodmanContainerWatcher::subscribe),
+        )
     }
 
     fn is_alive(&self) -> bool {
@@ -623,16 +652,267 @@ type WorkerSpawner = Box<dyn Fn() -> Result<LiveWorkerInstance> + Send + Sync>;
 
 struct WorkerState {
     live: Option<LiveWorkerInstance>,
+    generation: u64,
     shut_down: bool,
     restart_budget: RestartBudget,
 }
 
-struct WorkerProcess {
+struct WorkerInner {
     state: Mutex<WorkerState>,
     spawner: Option<WorkerSpawner>,
     handshake: WorkerHandshake,
     label: &'static str,
     next_id: AtomicU64,
+    version_tx: watch::Sender<u64>,
+}
+
+struct WorkerProcess {
+    inner: Arc<WorkerInner>,
+    supervisor_cancel: watch::Sender<bool>,
+    supervisor_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for WorkerProcess {
+    fn drop(&mut self) {
+        let _ = self.supervisor_cancel.send(true);
+        if let Ok(mut guard) = self.supervisor_task.try_lock()
+            && let Some(task) = guard.take()
+        {
+            task.abort();
+        }
+    }
+}
+
+enum WatchEvent {
+    Cancelled,
+    Resubscribe,
+    StoppedByCaller,
+    UnexpectedExit(String),
+}
+
+async fn wait_process_exit(
+    rx: Option<&mut watch::Receiver<Option<ProcessExit>>>,
+    label: &str,
+) -> WatchEvent {
+    let Some(rx) = rx else {
+        return std::future::pending().await;
+    };
+    let Ok(guard) = rx.wait_for(Option::is_some).await else {
+        // Sender dropped without broadcasting an exit; park rather than busy-loop.
+        return std::future::pending().await;
+    };
+    match guard.as_ref() {
+        Some(ProcessExit::Exited(status)) => {
+            WatchEvent::UnexpectedExit(format_exit_status(label, *status))
+        }
+        Some(ProcessExit::WaitError(err)) => {
+            WatchEvent::UnexpectedExit(format!("{label} wait error: {err}"))
+        }
+        Some(ProcessExit::KilledByCaller) | None => WatchEvent::StoppedByCaller,
+    }
+}
+
+async fn wait_podman_exit(rx: Option<&mut watch::Receiver<Option<ContainerExit>>>) -> WatchEvent {
+    let Some(rx) = rx else {
+        return std::future::pending().await;
+    };
+    let Ok(guard) = rx.wait_for(Option::is_some).await else {
+        // Watcher exited (e.g. exhausted podman wait retries); keep watching process_watcher.
+        return std::future::pending().await;
+    };
+    match guard.as_ref() {
+        Some(ContainerExit::Stopped { reason }) => WatchEvent::UnexpectedExit(reason.clone()),
+        Some(ContainerExit::Cancelled) | None => WatchEvent::StoppedByCaller,
+    }
+}
+
+fn spawn_supervisor(
+    inner: Arc<WorkerInner>,
+    mut cancel_rx: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    let weak: Weak<WorkerInner> = Arc::downgrade(&inner);
+    let mut version_rx = inner.version_tx.subscribe();
+    drop(inner);
+
+    tokio::spawn(async move {
+        let mut ignore_gen: Option<u64> = None;
+        loop {
+            if *cancel_rx.borrow() {
+                break;
+            }
+            let Some(inner) = weak.upgrade() else {
+                break;
+            };
+            let label = inner.label;
+            let (seen_version, watched_gen, mut proc_rx, mut podman_rx) = {
+                let state = tokio::select! {
+                    guard = inner.state.lock() => guard,
+                    _ = cancel_rx.wait_for(|&cancelled| cancelled) => break,
+                };
+                if state.shut_down {
+                    break;
+                }
+                let seen_version = *version_rx.borrow_and_update();
+                let watched_gen = state.generation;
+                let (proc_rx, podman_rx) = if ignore_gen == Some(watched_gen) {
+                    (None, None)
+                } else {
+                    state
+                        .live
+                        .as_ref()
+                        .map_or((None, None), LiveWorkerInstance::subscribe_watchers)
+                };
+                (seen_version, watched_gen, proc_rx, podman_rx)
+            };
+            drop(inner);
+
+            let event = if proc_rx.is_none() && podman_rx.is_none() {
+                tokio::select! {
+                    _ = cancel_rx.wait_for(|&cancelled| cancelled) => WatchEvent::Cancelled,
+                    res = version_rx.wait_for(|&v| v != seen_version) => {
+                        if res.is_err() {
+                            break;
+                        }
+                        WatchEvent::Resubscribe
+                    }
+                }
+            } else {
+                tokio::select! {
+                    _ = cancel_rx.wait_for(|&cancelled| cancelled) => WatchEvent::Cancelled,
+                    res = version_rx.wait_for(|&v| v != seen_version) => {
+                        if res.is_err() {
+                            break;
+                        }
+                        WatchEvent::Resubscribe
+                    }
+                    ev = wait_process_exit(proc_rx.as_mut(), label) => ev,
+                    ev = wait_podman_exit(podman_rx.as_mut()) => ev,
+                }
+            };
+
+            match event {
+                WatchEvent::Cancelled => break,
+                WatchEvent::Resubscribe => {
+                    ignore_gen = None;
+                }
+                WatchEvent::StoppedByCaller => {
+                    ignore_gen = Some(watched_gen);
+                }
+                WatchEvent::UnexpectedExit(reason) => {
+                    let Some(inner) = weak.upgrade() else {
+                        break;
+                    };
+                    let mut state = tokio::select! {
+                        guard = inner.state.lock() => guard,
+                        _ = cancel_rx.wait_for(|&cancelled| cancelled) => break,
+                    };
+                    if state.shut_down {
+                        break;
+                    }
+                    if state.generation != watched_gen {
+                        ignore_gen = None;
+                        continue;
+                    }
+                    if state.live.as_ref().is_some_and(LiveWorkerInstance::is_alive) {
+                        continue;
+                    }
+                    match inner
+                        .respawn_locked(&mut state, &reason, Some(&mut cancel_rx))
+                        .await
+                    {
+                        Ok(()) => {
+                            ignore_gen = None;
+                        }
+                        Err(err) => {
+                            if *cancel_rx.borrow() || state.shut_down {
+                                break;
+                            }
+                            tracing::warn!(
+                                "{}: background auto-restart failed: {err}",
+                                inner.label
+                            );
+                            ignore_gen = Some(watched_gen);
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
+impl WorkerInner {
+    fn next_request_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn bump_generation(&self, state: &mut WorkerState) {
+        state.generation = state.generation.wrapping_add(1);
+        self.version_tx.send_modify(|v| *v = v.wrapping_add(1));
+    }
+
+    async fn respawn_locked(
+        &self,
+        state: &mut WorkerState,
+        reason: &str,
+        mut cancel_rx: Option<&mut watch::Receiver<bool>>,
+    ) -> Result<(), ToolError> {
+        if state.shut_down || cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+            return Err(ToolError::Execution(format!("{} is closed", self.label)));
+        }
+        let Some(spawner) = self.spawner.as_ref() else {
+            return Err(ToolError::Execution(reason.to_string()));
+        };
+        if let Some(old) = state.live.take() {
+            old.teardown().await;
+        }
+        if state.shut_down || cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+            return Err(ToolError::Execution(format!("{} is closed", self.label)));
+        }
+        if !state.restart_budget.allow_now() {
+            return Err(ToolError::Execution(format!(
+                "{} crashed repeatedly; auto-restart paused (limit: {} restarts in {}s)",
+                self.label,
+                DEFAULT_MAX_AUTO_RESTARTS,
+                DEFAULT_RESTART_WINDOW.as_secs()
+            )));
+        }
+        tracing::warn!(
+            "{} exited unexpectedly ({reason}); restarting...",
+            self.label
+        );
+        let mut live = spawner().map_err(|e| {
+            ToolError::Execution(format!("Failed to restart {}: {e:#}", self.label))
+        })?;
+        let ping_id = self.next_request_id();
+        let handshake_res = if let Some(rx) = cancel_rx.as_mut() {
+            tokio::select! {
+                res = run_handshake(&mut live, self.handshake, ping_id, self.label) => Some(res),
+                _ = rx.wait_for(|&cancelled| cancelled) => None,
+            }
+        } else {
+            Some(run_handshake(&mut live, self.handshake, ping_id, self.label).await)
+        };
+        let Some(handshake_res) = handshake_res else {
+            live.teardown().await;
+            return Err(ToolError::Execution(format!("{} is closed", self.label)));
+        };
+        if let Err(err) = handshake_res {
+            let stderr_msg = format_stderr_tail(&live.stderr_tail).await;
+            live.teardown().await;
+            let detail = if stderr_msg.is_empty() {
+                format!("Failed to restart {}: {err:#}", self.label)
+            } else {
+                format!(
+                    "Failed to restart {}: {err:#}\nWorker stderr:\n{stderr_msg}",
+                    self.label
+                )
+            };
+            return Err(ToolError::Execution(detail));
+        }
+        self.bump_generation(state);
+        state.live = Some(live);
+        Ok(())
+    }
 }
 
 impl WorkerProcess {
@@ -642,19 +922,27 @@ impl WorkerProcess {
         R: AsyncBufRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        let (version_tx, _version_rx) = watch::channel(1u64);
+        let (supervisor_cancel, _cancel_rx) = watch::channel(false);
         Self {
-            state: Mutex::new(WorkerState {
-                live: Some(LiveWorkerInstance::from_io(reader, writer)),
-                shut_down: false,
-                restart_budget: RestartBudget::new(
-                    DEFAULT_MAX_AUTO_RESTARTS,
-                    DEFAULT_RESTART_WINDOW,
-                ),
+            inner: Arc::new(WorkerInner {
+                state: Mutex::new(WorkerState {
+                    live: Some(LiveWorkerInstance::from_io(reader, writer)),
+                    generation: 1,
+                    shut_down: false,
+                    restart_budget: RestartBudget::new(
+                        DEFAULT_MAX_AUTO_RESTARTS,
+                        DEFAULT_RESTART_WINDOW,
+                    ),
+                }),
+                spawner: None,
+                handshake,
+                label,
+                next_id: AtomicU64::new(1),
+                version_tx,
             }),
-            spawner: None,
-            handshake,
-            label,
-            next_id: AtomicU64::new(1),
+            supervisor_cancel,
+            supervisor_task: Mutex::new(None),
         }
     }
 
@@ -679,9 +967,12 @@ impl WorkerProcess {
                 anyhow!("{err:#}\nWorker stderr:\n{stderr_msg}")
             });
         }
-        Ok(Self {
+        let (version_tx, _version_rx) = watch::channel(1u64);
+        let (supervisor_cancel, cancel_rx) = watch::channel(false);
+        let inner = Arc::new(WorkerInner {
             state: Mutex::new(WorkerState {
                 live: Some(live),
+                generation: 1,
                 shut_down: false,
                 restart_budget: RestartBudget::new(
                     DEFAULT_MAX_AUTO_RESTARTS,
@@ -692,54 +983,18 @@ impl WorkerProcess {
             handshake,
             label,
             next_id,
+            version_tx,
+        });
+        let supervisor_task = spawn_supervisor(Arc::clone(&inner), cancel_rx);
+        Ok(Self {
+            inner,
+            supervisor_cancel,
+            supervisor_task: Mutex::new(Some(supervisor_task)),
         })
     }
 
     fn next_request_id(&self) -> u64 {
-        self.next_id.fetch_add(1, Ordering::Relaxed)
-    }
-
-    async fn respawn_locked(&self, state: &mut WorkerState, reason: &str) -> Result<(), ToolError> {
-        if state.shut_down {
-            return Err(ToolError::Execution(format!("{} is closed", self.label)));
-        }
-        let Some(spawner) = self.spawner.as_ref() else {
-            return Err(ToolError::Execution(reason.to_string()));
-        };
-        if let Some(old) = state.live.take() {
-            old.teardown().await;
-        }
-        if !state.restart_budget.allow_now() {
-            return Err(ToolError::Execution(format!(
-                "{} crashed repeatedly; auto-restart paused (limit: {} restarts in {}s)",
-                self.label,
-                DEFAULT_MAX_AUTO_RESTARTS,
-                DEFAULT_RESTART_WINDOW.as_secs()
-            )));
-        }
-        tracing::warn!(
-            "{} exited unexpectedly ({reason}); restarting...",
-            self.label
-        );
-        let mut live = spawner().map_err(|e| {
-            ToolError::Execution(format!("Failed to restart {}: {e:#}", self.label))
-        })?;
-        let ping_id = self.next_request_id();
-        if let Err(err) = run_handshake(&mut live, self.handshake, ping_id, self.label).await {
-            let stderr_msg = format_stderr_tail(&live.stderr_tail).await;
-            live.teardown().await;
-            let detail = if stderr_msg.is_empty() {
-                format!("Failed to restart {}: {err:#}", self.label)
-            } else {
-                format!(
-                    "Failed to restart {}: {err:#}\nWorker stderr:\n{stderr_msg}",
-                    self.label
-                )
-            };
-            return Err(ToolError::Execution(detail));
-        }
-        state.live = Some(live);
-        Ok(())
+        self.inner.next_request_id()
     }
 
     async fn round_trip_supervised<Req, Resp>(
@@ -752,46 +1007,55 @@ impl WorkerProcess {
         Req: Serialize,
         Resp: for<'de> Deserialize<'de>,
     {
-        let mut state = self.state.lock().await;
+        let mut state = self.inner.state.lock().await;
         if state.shut_down {
-            return Err(ToolError::Execution(format!("{} is closed", self.label)));
+            return Err(ToolError::Execution(format!(
+                "{} is closed",
+                self.inner.label
+            )));
         }
         let needs_respawn = match state.live.as_ref() {
             Some(live) => !live.is_alive(),
             None => true,
         };
         if needs_respawn {
-            self.respawn_locked(&mut state, "worker process is not running")
+            self.inner
+                .respawn_locked(&mut state, "worker process is not running", None)
                 .await?;
         }
 
         let mut retried = false;
         loop {
             let res = match state.live.as_mut() {
-                Some(live) => send_and_read_json(live, req, timeout, self.label).await,
+                Some(live) => send_and_read_json(live, req, timeout, self.inner.label).await,
                 None => Err(RoundTripError::WriteFailed(format!(
                     "{} is closed",
-                    self.label
+                    self.inner.label
                 ))),
             };
             match res {
                 Ok(resp) => return Ok(resp),
                 Err(RoundTripError::WriteFailed(msg)) => {
-                    if !retried && self.spawner.is_some() {
+                    if !retried && self.inner.spawner.is_some() {
                         retried = true;
-                        self.respawn_locked(&mut state, &msg).await?;
+                        self.inner.respawn_locked(&mut state, &msg, None).await?;
                         continue;
                     }
+                    self.inner.bump_generation(&mut state);
                     if let Some(old) = state.live.take() {
                         old.teardown().await;
                     }
                     return Err(ToolError::Execution(msg));
                 }
                 Err(RoundTripError::ReadTransportFailed(msg)) => {
-                    if retry == RetryPolicy::Idempotent && !retried && self.spawner.is_some() {
+                    let is_idempotent = retry == RetryPolicy::Idempotent;
+                    if is_idempotent && !retried && self.inner.spawner.is_some() {
                         retried = true;
-                        self.respawn_locked(&mut state, &msg).await?;
+                        self.inner.respawn_locked(&mut state, &msg, None).await?;
                         continue;
+                    }
+                    if is_idempotent || retried || self.inner.spawner.is_none() {
+                        self.inner.bump_generation(&mut state);
                     }
                     if let Some(old) = state.live.take() {
                         old.teardown().await;
@@ -800,6 +1064,7 @@ impl WorkerProcess {
                 }
                 Err(RoundTripError::TimedOut(msg)) => {
                     // Tear down wedged worker so stale responses cannot desync future IDs.
+                    self.inner.bump_generation(&mut state);
                     if let Some(old) = state.live.take() {
                         old.teardown().await;
                     }
@@ -813,8 +1078,12 @@ impl WorkerProcess {
     }
 
     async fn shutdown(&self) {
+        let _ = self.supervisor_cancel.send(true);
+        if let Some(task) = self.supervisor_task.lock().await.take() {
+            let _ = task.await;
+        }
         let live = {
-            let mut state = self.state.lock().await;
+            let mut state = self.inner.state.lock().await;
             state.shut_down = true;
             state.live.take()
         };
@@ -833,7 +1102,7 @@ pub(crate) struct McpRepoWorker {
 impl fmt::Debug for McpRepoWorker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("McpRepoWorker")
-            .field("label", &self.proc.label)
+            .field("label", &self.proc.inner.label)
             .finish()
     }
 }
@@ -927,7 +1196,7 @@ impl McpRepoWorker {
     #[cfg(test)]
     pub(crate) async fn ping_checked(&self, expect_git: bool) -> Result<()> {
         let id = self.proc.next_request_id();
-        let mut state = self.proc.state.lock().await;
+        let mut state = self.proc.inner.state.lock().await;
         let Some(live) = state.live.as_mut() else {
             return Err(anyhow!("MCP worker handshake failed: worker is closed"));
         };
@@ -935,7 +1204,7 @@ impl McpRepoWorker {
             live,
             WorkerHandshake::Repo { expect_git },
             id,
-            self.proc.label,
+            self.proc.inner.label,
         )
         .await
     }
@@ -1018,7 +1287,7 @@ pub(crate) struct McpEditWorker {
 impl fmt::Debug for McpEditWorker {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("McpEditWorker")
-            .field("label", &self.proc.label)
+            .field("label", &self.proc.inner.label)
             .finish()
     }
 }
@@ -1098,13 +1367,13 @@ impl McpEditWorker {
     #[cfg(test)]
     pub(crate) async fn ping(&self) -> Result<()> {
         let id = self.proc.next_request_id();
-        let mut state = self.proc.state.lock().await;
+        let mut state = self.proc.inner.state.lock().await;
         let Some(live) = state.live.as_mut() else {
             return Err(anyhow!(
                 "MCP edit worker handshake failed: worker is closed"
             ));
         };
-        run_handshake(live, WorkerHandshake::Edit, id, self.proc.label).await
+        run_handshake(live, WorkerHandshake::Edit, id, self.proc.inner.label).await
     }
 
     pub(crate) async fn prepare_edit(&self, args: Value) -> Result<PreparedWrite, ToolError> {
