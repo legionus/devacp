@@ -49,6 +49,11 @@ fn podman_launcher_isolates_repo_mounts_auth_and_sets_entrypoint() {
         uuid::Uuid::parse_str(suffix).is_ok(),
         "invalid uuid: {suffix}"
     );
+    assert!(spec.args.contains(&"--cap-drop=ALL".to_string()));
+    assert!(
+        spec.args
+            .contains(&"--security-opt=no-new-privileges".to_string())
+    );
     assert!(
         spec.args
             .windows(2)
@@ -208,6 +213,12 @@ fn build_agent_login_spec_supports_podman_and_ssh_and_rejects_empty() {
     assert!(podman_spec.args.contains(&"-it".to_string()));
     assert!(podman_spec.args.contains(&"--rm".to_string()));
     assert!(podman_spec.args.contains(&"--init".to_string()));
+    assert!(podman_spec.args.contains(&"--cap-drop=ALL".to_string()));
+    assert!(
+        podman_spec
+            .args
+            .contains(&"--security-opt=no-new-privileges".to_string())
+    );
     assert!(
         podman_spec
             .args

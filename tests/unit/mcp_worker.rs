@@ -42,8 +42,11 @@ fn build_worker_podman_args_enforces_isolation_and_ro_mounts() {
     for required in [
         "--network=none",
         "--read-only",
+        "--read-only-tmpfs=false",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
+        "--security-opt=proc-opts=subset=pid",
+        "--security-opt=mask=/sys",
         "--pids-limit=64",
         "HOME=/tmp",
         "DEVACP_MCP_WORKER=1",
@@ -58,6 +61,11 @@ fn build_worker_podman_args_enforces_isolation_and_ro_mounts() {
             "missing {required}: {args:?}"
         );
     }
+    assert!(
+        args.windows(2)
+            .any(|w| w == ["--tmpfs", "/tmp:rw,noexec,nosuid,size=16m"]),
+        "missing bounded /tmp tmpfs mount: {args:?}"
+    );
 
     // Only explicit :ro mounts are present — never host ~/.ssh or ~/.gnupg.
     let exe_mount = format!(
@@ -299,8 +307,11 @@ fn build_edit_worker_podman_args_enforces_rw_work_and_ro_git_protection() {
     for required in [
         "--network=none",
         "--read-only",
+        "--read-only-tmpfs=false",
         "--cap-drop=ALL",
         "--security-opt=no-new-privileges",
+        "--security-opt=proc-opts=subset=pid",
+        "--security-opt=mask=/sys",
         "--pids-limit=64",
         "DEVACP_MCP_WORKER=1",
         "--edit-worker",
@@ -310,6 +321,12 @@ fn build_edit_worker_podman_args_enforces_rw_work_and_ro_git_protection() {
             "missing {required}: {args:?}"
         );
     }
+    assert!(
+        !args
+            .iter()
+            .any(|a| a == "HOME=/tmp" || a.starts_with("/tmp:")),
+        "edit worker must not mount /tmp or set HOME=/tmp: {args:?}"
+    );
 
     let exe_mount = format!(
         "{}:{WORKER_BINARY_CONTAINER_PATH}:ro",
@@ -330,6 +347,14 @@ fn build_edit_worker_podman_args_enforces_rw_work_and_ro_git_protection() {
             ]
         }),
         "missing masked /work/.git tmpfs: {args:?}"
+    );
+    let git_bind_mount = format!(
+        "{}:{WORKER_WORKDIR}/.git:ro",
+        repo.root.join(".git").display()
+    );
+    assert!(
+        !args.windows(2).any(|w| w == ["-v", &git_bind_mount]),
+        "edit worker must mask /work/.git instead of bind-mounting it: {args:?}"
     );
     assert!(
         !args.iter().any(|a| a.contains("/refs")
