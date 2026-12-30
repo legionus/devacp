@@ -400,67 +400,99 @@ fn append_permission_diffs(
     info_lines: &mut Vec<Line<'static>>,
     req: &PermissionRequest,
     theme: &Theme,
+    ui_caches: &mut crate::tui::transcript_cache::UiRenderCaches,
 ) {
     if req.tool_call.diffs.is_empty() {
         return;
     }
-    let mut remaining_lines = MAX_PERMISSION_DIFF_LINES;
-    for (idx, diff) in req
-        .tool_call
-        .diffs
-        .iter()
-        .take(MAX_PERMISSION_DIFF_FILES)
-        .enumerate()
-    {
-        if remaining_lines == 0 {
-            break;
-        }
-        let path = sanitize_single_line(&diff.path);
-        let (stats, preview) = match diff.old_text.as_deref() {
-            Some(old) => build_lcs_edit_diff(old, &diff.new_text, false),
-            None => build_write_file_diff(&diff.new_text),
-        };
-        if idx > 0 {
-            info_lines.push(Line::default());
-        }
-        info_lines.push(Line::from(Span::styled(
-            format!(
-                "--- {} {stats} ---",
-                if path.is_empty() { "file" } else { &path }
-            ),
-            fg_style(theme.diff_header.color()).add_modifier(Modifier::BOLD),
-        )));
-        let take_n = preview.len().min(remaining_lines);
-        for dline in preview.iter().take(take_n) {
-            let (prefix, text, color) = match dline {
-                DiffPreviewLine::Added(s) => ("+ ", s.as_str(), theme.diff_added.color()),
-                DiffPreviewLine::Removed(s) => ("- ", s.as_str(), theme.diff_removed.color()),
-                DiffPreviewLine::Hunk(s) => ("", s.as_str(), theme.diff_hunk.color()),
-                DiffPreviewLine::Context(s) => ("  ", s.as_str(), theme.diff_context.color()),
-            };
-            info_lines.push(Line::from(Span::styled(
-                format!("{prefix}{}", truncate_chars(text, 160)),
-                fg_style(color),
-            )));
-        }
-        remaining_lines = remaining_lines.saturating_sub(take_n);
-        if preview.len() > take_n {
-            info_lines.push(Line::from(Span::styled(
-                format!("… (+{} more diff lines)", preview.len() - take_n),
-                fg_style(theme.ui_muted.color()),
-            )));
-        }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for diff in &req.tool_call.diffs {
+        diff.path.hash(&mut hasher);
+        diff.old_text.hash(&mut hasher);
+        diff.new_text.hash(&mut hasher);
     }
-    let extra_diffs = req
-        .tool_call
-        .diffs
-        .len()
-        .saturating_sub(MAX_PERMISSION_DIFF_FILES);
-    if extra_diffs > 0 {
-        info_lines.push(Line::from(Span::styled(
-            format!("… (+{extra_diffs} more file diffs)"),
-            fg_style(theme.ui_muted.color()),
-        )));
+    let content_hash = hasher.finish();
+    let colors = [
+        theme.diff_header.color(),
+        theme.diff_added.color(),
+        theme.diff_removed.color(),
+        theme.diff_hunk.color(),
+        theme.diff_context.color(),
+        theme.ui_muted.color(),
+    ];
+    let hit = ui_caches
+        .permission_diff
+        .as_ref()
+        .is_some_and(|c| c.content_hash == content_hash && c.colors == colors);
+    if !hit {
+        let mut diff_lines: Vec<Line<'static>> = Vec::new();
+        let mut remaining_lines = MAX_PERMISSION_DIFF_LINES;
+        for (idx, diff) in req
+            .tool_call
+            .diffs
+            .iter()
+            .take(MAX_PERMISSION_DIFF_FILES)
+            .enumerate()
+        {
+            if remaining_lines == 0 {
+                break;
+            }
+            let path = sanitize_single_line(&diff.path);
+            let (stats, preview) = match diff.old_text.as_deref() {
+                Some(old) => build_lcs_edit_diff(old, &diff.new_text, false),
+                None => build_write_file_diff(&diff.new_text),
+            };
+            if idx > 0 {
+                diff_lines.push(Line::default());
+            }
+            diff_lines.push(Line::from(Span::styled(
+                format!(
+                    "--- {} {stats} ---",
+                    if path.is_empty() { "file" } else { &path }
+                ),
+                fg_style(colors[0]).add_modifier(Modifier::BOLD),
+            )));
+            let take_n = preview.len().min(remaining_lines);
+            for dline in preview.iter().take(take_n) {
+                let (prefix, text, color) = match dline {
+                    DiffPreviewLine::Added(s) => ("+ ", s.as_str(), colors[1]),
+                    DiffPreviewLine::Removed(s) => ("- ", s.as_str(), colors[2]),
+                    DiffPreviewLine::Hunk(s) => ("", s.as_str(), colors[3]),
+                    DiffPreviewLine::Context(s) => ("  ", s.as_str(), colors[4]),
+                };
+                diff_lines.push(Line::from(Span::styled(
+                    format!("{prefix}{}", truncate_chars(text, 160)),
+                    fg_style(color),
+                )));
+            }
+            remaining_lines = remaining_lines.saturating_sub(take_n);
+            if preview.len() > take_n {
+                diff_lines.push(Line::from(Span::styled(
+                    format!("… (+{} more diff lines)", preview.len() - take_n),
+                    fg_style(colors[5]),
+                )));
+            }
+        }
+        let extra_diffs = req
+            .tool_call
+            .diffs
+            .len()
+            .saturating_sub(MAX_PERMISSION_DIFF_FILES);
+        if extra_diffs > 0 {
+            diff_lines.push(Line::from(Span::styled(
+                format!("… (+{extra_diffs} more file diffs)"),
+                fg_style(colors[5]),
+            )));
+        }
+        ui_caches.permission_diff = Some(crate::tui::transcript_cache::CachedPermissionDiff {
+            content_hash,
+            colors,
+            lines: diff_lines,
+        });
+    }
+    if let Some(cached) = ui_caches.permission_diff.as_ref() {
+        info_lines.extend(cached.lines.iter().cloned());
     }
 }
 
@@ -581,7 +613,7 @@ fn wrap_permission_info_lines(lines: &[Line<'static>], width: usize) -> Vec<Line
 fn render_permission_modal(
     frame: &mut Frame,
     area: Rect,
-    app: &AppState,
+    app: &mut AppState,
     theme: &Theme,
     view: PermissionModalView<'_>,
 ) -> (Option<(u16, u16)>, usize) {
@@ -655,7 +687,7 @@ fn render_permission_modal(
         Line::default(),
     ];
     append_permission_locations(&mut info_lines, req, theme);
-    append_permission_diffs(&mut info_lines, req, theme);
+    append_permission_diffs(&mut info_lines, req, theme, &mut app.ui_caches);
     if let Some(search) = search_display {
         for (label, value) in search.fields {
             info_lines.push(Line::from(vec![
@@ -1281,66 +1313,77 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 .max()
                 .unwrap_or(0)
                 .min(inner_width.saturating_sub(12));
-            let rows: Vec<Row> = filter
-                .matches
-                .iter()
-                .enumerate()
-                .filter_map(|(vis_i, &orig_i)| app.ref_options.get(orig_i).map(|r| (vis_i, r)))
-                .map(|(vis_i, r)| {
-                    // Cell styles are applied over the row style during
-                    // rendering, so the selected row must use the selection
-                    // foreground for its cells to stay readable on the accent
-                    // background.
-                    let is_sel = vis_i == filter.selected;
-                    let name_style = if is_sel {
-                        fg_style(theme.modal_selected_fg.color())
-                            .bg(theme.modal_model.color())
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
-                    };
-                    let desc_style = if is_sel {
-                        fg_style(theme.modal_selected_fg.color()).bg(theme.modal_model.color())
-                    } else {
-                        fg_style(theme.ui_muted.color())
-                    };
-                    let mut detail = r.git_summary.clone();
-                    if let Some(mount) = &r.mount {
-                        detail.push_str(&format!(" | env_mount={mount}"));
-                    }
-                    if let Some(desc) = &r.description {
-                        detail.push_str(&format!(" | {desc}"));
-                    }
-                    Row::new(vec![
-                        // Right-align the name column via cell-level alignment.
-                        Cell::from(Line::from(format!("  {}", r.name)).alignment(Alignment::Right))
-                            .style(name_style),
-                        // Leading space = the one-space column separator (the
-                        // name cell is right-aligned and needs no padding).
-                        Cell::from(format!(" {detail}")).style(desc_style),
-                    ])
-                })
-                .collect();
             let title = if app.ref_options.is_empty() {
                 " Reference Repositories (Esc/Enter/q=close) "
             } else {
                 " Reference Repositories (/=filter, read-only, Esc=close) "
             };
-            render_picker_table(
-                frame,
-                PickerSpec {
-                    popup_rect: popup,
-                    title,
-                    accent: theme.modal_model.color(),
-                    selected: filter.selected,
-                    filter_active: filter.active,
-                    filter_query: &filter.query,
-                    empty_message: "No reference repositories attached.",
-                },
-                rows,
-                &[Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
-                &theme,
-            );
+            let spec = PickerSpec {
+                popup_rect: popup,
+                title,
+                accent: theme.modal_model.color(),
+                selected: filter.selected,
+                filter_active: filter.active,
+                filter_query: &filter.query,
+                empty_message: "No reference repositories attached.",
+            };
+            let inner = render_panel(frame, popup, &theme, spec.title, spec.accent);
+            if inner.width > 0 && inner.height > 0 {
+                if filter.matches.is_empty() {
+                    render_picker_empty(frame, inner, &spec, &theme);
+                } else {
+                    let scroll = spec
+                        .selected
+                        .saturating_sub(inner.height.saturating_sub(1) as usize);
+                    let rows: Vec<Row> = filter
+                        .matches
+                        .iter()
+                        .enumerate()
+                        .skip(scroll)
+                        .take(inner.height as usize)
+                        .filter_map(|(vis_i, &orig_i)| {
+                            app.ref_options.get(orig_i).map(|r| (vis_i, r))
+                        })
+                        .map(|(vis_i, r)| {
+                            let is_sel = vis_i == filter.selected;
+                            let name_style = if is_sel {
+                                fg_style(theme.modal_selected_fg.color())
+                                    .bg(theme.modal_model.color())
+                                    .add_modifier(Modifier::BOLD)
+                            } else {
+                                fg_style(theme.ui_text.color()).add_modifier(Modifier::BOLD)
+                            };
+                            let desc_style = if is_sel {
+                                fg_style(theme.modal_selected_fg.color())
+                                    .bg(theme.modal_model.color())
+                            } else {
+                                fg_style(theme.ui_muted.color())
+                            };
+                            let mut detail = r.git_summary.clone();
+                            if let Some(mount) = &r.mount {
+                                detail.push_str(&format!(" | env_mount={mount}"));
+                            }
+                            if let Some(desc) = &r.description {
+                                detail.push_str(&format!(" | {desc}"));
+                            }
+                            Row::new(vec![
+                                Cell::from(
+                                    Line::from(format!("  {}", r.name)).alignment(Alignment::Right),
+                                )
+                                .style(name_style),
+                                Cell::from(format!(" {detail}")).style(desc_style),
+                            ])
+                        })
+                        .collect();
+                    let table = Table::new(
+                        rows,
+                        [Constraint::Length(name_col as u16 + 2), Constraint::Min(0)],
+                    )
+                    .column_spacing(0);
+                    frame.render_widget(table, inner);
+                }
+                render_filter_overlay(frame, popup, spec, &theme);
+            }
         }
         ActiveModal::FolderPicker { filter } => {
             let is_mem = app.index.mode == IndexMode::Memories;
@@ -1430,7 +1473,31 @@ pub(super) fn render_modal(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     )),
                 ];
                 let md_width = inner.width.saturating_sub(3).max(10) as usize;
-                render_markdown_lines(&entry.content, md_width, &theme, &mut view_lines);
+                let content_hash = crate::tui::transcript_cache::render_cache_hash(&entry.content);
+                let mem_key_id = s.id.to_string();
+                let hit = app.ui_caches.memory_viewer_md.as_ref().is_some_and(|c| {
+                    c.key_id == mem_key_id
+                        && c.version == s.updated_ts
+                        && c.content_hash == content_hash
+                        && c.width == md_width
+                        && c.theme == theme
+                });
+                if !hit {
+                    let mut rendered = Vec::new();
+                    render_markdown_lines(&entry.content, md_width, &theme, &mut rendered);
+                    app.ui_caches.memory_viewer_md =
+                        Some(crate::tui::transcript_cache::CachedMarkdownLines {
+                            key_id: mem_key_id,
+                            version: s.updated_ts,
+                            content_hash,
+                            width: md_width,
+                            theme: theme.clone(),
+                            lines: rendered,
+                        });
+                }
+                if let Some(cached) = app.ui_caches.memory_viewer_md.as_ref() {
+                    view_lines.extend(cached.lines.iter().cloned());
+                }
                 let max_scroll = view_lines.len().saturating_sub(inner.height as usize);
                 let clamped_scroll = (*scroll).min(max_scroll);
                 *scroll = clamped_scroll;
@@ -2202,7 +2269,7 @@ fn render_elicitation_url_modal(
 fn render_plan_viewer_modal(
     frame: &mut Frame,
     area: Rect,
-    app: &AppState,
+    app: &mut AppState,
     selected_plan: usize,
     scroll: usize,
 ) -> usize {
@@ -2344,7 +2411,30 @@ fn render_plan_viewer_modal(
             }
         }
         PlanContent::Markdown { content, .. } => {
-            render_markdown_lines(content, wrap_w.max(8), theme, &mut body_lines);
+            let md_w = wrap_w.max(8);
+            let content_hash = crate::tui::transcript_cache::render_cache_hash(content);
+            let hit = app.ui_caches.plan_viewer_md.as_ref().is_some_and(|c| {
+                c.key_id == plan.plan_id
+                    && c.content_hash == content_hash
+                    && c.width == md_w
+                    && c.theme == *theme
+            });
+            if !hit {
+                let mut rendered = Vec::new();
+                render_markdown_lines(content, md_w, theme, &mut rendered);
+                app.ui_caches.plan_viewer_md =
+                    Some(crate::tui::transcript_cache::CachedMarkdownLines {
+                        key_id: plan.plan_id.clone(),
+                        version: 0,
+                        content_hash,
+                        width: md_w,
+                        theme: theme.clone(),
+                        lines: rendered,
+                    });
+            }
+            if let Some(cached) = app.ui_caches.plan_viewer_md.as_ref() {
+                body_lines.extend(cached.lines.iter().cloned());
+            }
         }
     }
 
@@ -3551,100 +3641,105 @@ fn render_help_modal(frame: &mut Frame, area: Rect, app: &mut AppState) -> Optio
         (inner, None, None)
     };
 
-    struct WrappedHelpRow {
-        key_chars: Vec<char>,
-        desc_chars: Vec<char>,
-        key_lines: Vec<(String, usize, usize)>,
-        desc_lines: Vec<(String, usize, usize)>,
-        key_matches: Vec<(usize, usize)>,
-        desc_matches: Vec<(usize, usize)>,
-        match_index: Option<usize>,
-    }
+    use crate::tui::transcript_cache::{CachedHelpModal, WrappedHelpRow, WrappedHelpSection};
 
-    struct WrappedHelpSection {
-        title_chars: Vec<char>,
-        title_matches: Vec<(usize, usize)>,
-        title_match_index: Option<usize>,
-        key_col_width: usize,
-        rows: Vec<WrappedHelpRow>,
-    }
-
-    let needle_folded = fold_search_needle(app.help_search.query());
-    let mut next_match_index = 0usize;
-
-    // Pre-wrap every entry into indexed `(line, char_start, char_end)` slices
-    // so long descriptions wrap onto additional lines instead of being
-    // truncated and matches split across wrap boundaries stay highlighted.
-    let mut sections_wrapped: Vec<WrappedHelpSection> = Vec::with_capacity(sections.len());
-    for section in &sections {
-        let title_chars: Vec<char> = section.title.chars().collect();
-        let title_matches = find_case_insensitive_matches(&title_chars, &needle_folded);
-        let title_match_index = if title_matches.is_empty() {
-            None
-        } else {
-            let idx = next_match_index;
-            next_match_index += 1;
-            Some(idx)
-        };
-        // Column widths depend on the longest key in this section, so
-        // compute them before wrapping: the description column gets
-        // everything left after the key column, its 2-column gap, and
-        // a small safety margin. Wrapping at a guessed width would
-        // desync from the actual table columns and truncate text.
-        let key_col_width = section
-            .rows
-            .iter()
-            .map(|(key, _)| display_width(key))
-            .max()
-            .unwrap_or(0)
-            .min(content_area.width.saturating_sub(12) as usize);
-        let desc_col_width = content_area
-            .width
-            .saturating_sub(key_col_width as u16 + 4)
-            .max(8) as usize;
-        let wrapped_rows: Vec<WrappedHelpRow> = section
-            .rows
-            .iter()
-            .map(|(key, desc)| {
-                let key_chars: Vec<char> = key.chars().collect();
-                let desc_chars: Vec<char> = desc.chars().collect();
-                let key_matches = find_case_insensitive_matches(&key_chars, &needle_folded);
-                let desc_matches = find_case_insensitive_matches(&desc_chars, &needle_folded);
-                let match_index = if key_matches.is_empty() && desc_matches.is_empty() {
-                    None
-                } else {
-                    let idx = next_match_index;
-                    next_match_index += 1;
-                    Some(idx)
-                };
-                WrappedHelpRow {
-                    key_chars,
-                    desc_chars,
-                    key_lines: wrap_plain_lines_indexed(key, key_col_width.max(8)),
-                    desc_lines: wrap_plain_lines_indexed(desc, desc_col_width),
-                    key_matches,
-                    desc_matches,
-                    match_index,
-                }
-            })
-            .collect();
-        let rendered_key_col = wrapped_rows
-            .iter()
-            .flat_map(|row| row.key_lines.iter())
-            .map(|(line, _, _)| display_width(line))
-            .max()
-            .unwrap_or(0)
-            .min(content_area.width.saturating_sub(12) as usize);
-        sections_wrapped.push(WrappedHelpSection {
-            title_chars,
-            title_matches,
-            title_match_index,
-            key_col_width: rendered_key_col,
-            rows: wrapped_rows,
+    let needle_query = app.help_search.query().to_string();
+    let sections_hash = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for section in &sections {
+            section.title.hash(&mut hasher);
+            for (k, d) in &section.rows {
+                k.hash(&mut hasher);
+                d.hash(&mut hasher);
+            }
+        }
+        hasher.finish()
+    };
+    let help_hit = app.ui_caches.help_modal.as_ref().is_some_and(|c| {
+        c.ctx == active_ctx
+            && c.width == content_area.width
+            && c.query == needle_query
+            && c.sections_hash == sections_hash
+    });
+    if !help_hit {
+        let needle_folded = fold_search_needle(&needle_query);
+        let mut next_match_index = 0usize;
+        let mut sections_wrapped: Vec<WrappedHelpSection> = Vec::with_capacity(sections.len());
+        for section in &sections {
+            let title_chars: Vec<char> = section.title.chars().collect();
+            let title_matches = find_case_insensitive_matches(&title_chars, &needle_folded);
+            let title_match_index = if title_matches.is_empty() {
+                None
+            } else {
+                let idx = next_match_index;
+                next_match_index += 1;
+                Some(idx)
+            };
+            let key_col_width = section
+                .rows
+                .iter()
+                .map(|(key, _)| display_width(key))
+                .max()
+                .unwrap_or(0)
+                .min(content_area.width.saturating_sub(12) as usize);
+            let desc_col_width = content_area
+                .width
+                .saturating_sub(key_col_width as u16 + 4)
+                .max(8) as usize;
+            let wrapped_rows: Vec<WrappedHelpRow> = section
+                .rows
+                .iter()
+                .map(|(key, desc)| {
+                    let key_chars: Vec<char> = key.chars().collect();
+                    let desc_chars: Vec<char> = desc.chars().collect();
+                    let key_matches = find_case_insensitive_matches(&key_chars, &needle_folded);
+                    let desc_matches = find_case_insensitive_matches(&desc_chars, &needle_folded);
+                    let match_index = if key_matches.is_empty() && desc_matches.is_empty() {
+                        None
+                    } else {
+                        let idx = next_match_index;
+                        next_match_index += 1;
+                        Some(idx)
+                    };
+                    WrappedHelpRow {
+                        key_chars,
+                        desc_chars,
+                        key_lines: wrap_plain_lines_indexed(key, key_col_width.max(8)),
+                        desc_lines: wrap_plain_lines_indexed(desc, desc_col_width),
+                        key_matches,
+                        desc_matches,
+                        match_index,
+                    }
+                })
+                .collect();
+            let rendered_key_col = wrapped_rows
+                .iter()
+                .flat_map(|row| row.key_lines.iter())
+                .map(|(line, _, _)| display_width(line))
+                .max()
+                .unwrap_or(0)
+                .min(content_area.width.saturating_sub(12) as usize);
+            sections_wrapped.push(WrappedHelpSection {
+                title_chars,
+                title_matches,
+                title_match_index,
+                key_col_width: rendered_key_col,
+                rows: wrapped_rows,
+            });
+        }
+        app.ui_caches.help_modal = Some(CachedHelpModal {
+            ctx: active_ctx,
+            width: content_area.width,
+            query: needle_query,
+            sections_hash,
+            sections: sections_wrapped,
+            total_matches: next_match_index,
         });
     }
-
-    let total_matches = next_match_index;
+    let cached_help = app.ui_caches.help_modal.as_ref()?;
+    let sections_wrapped = &cached_help.sections;
+    let total_matches = cached_help.total_matches;
     app.help_search.total_matches = total_matches;
     let active_match = if total_matches == 0 {
         app.help_search.current_match = 0;
@@ -4304,47 +4399,26 @@ fn render_filter_overlay(frame: &mut Frame, popup: Rect, spec: PickerSpec<'_>, t
 }
 
 fn render_picker_modal(frame: &mut Frame, spec: PickerSpec<'_>, rows: Vec<String>, theme: &Theme) {
-    let list_items: Vec<ListItem> = rows
-        .into_iter()
-        .map(|row| ListItem::new(Line::from(row)))
-        .collect();
-    render_picker_list(frame, spec, list_items, theme);
-}
-
-/// Render a picker modal backed by a plain [`List`] of items. Shared by the
-/// string-row picker and the table-based agent picker so both keep identical
-/// panel chrome, selection highlighting, and scroll windowing.
-fn render_picker_list(
-    frame: &mut Frame,
-    spec: PickerSpec<'_>,
-    list_items: Vec<ListItem>,
-    theme: &Theme,
-) {
     let popup = spec.popup_rect;
     let inner = render_panel(frame, popup, theme, spec.title, spec.accent);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
-    if list_items.is_empty() {
+    if rows.is_empty() {
         render_picker_empty(frame, inner, &spec, theme);
         render_filter_overlay(frame, popup, spec, theme);
         return;
     }
-
-    // Scroll the list so the selected row stays visible (same windowing as
-    // the slash popup): rows above the viewport are skipped, and once the
-    // selection passes the bottom edge the window follows it down.
     let scroll = spec
         .selected
         .saturating_sub(inner.height.saturating_sub(1) as usize);
-    let visible: Vec<ListItem> = list_items
+    let visible: Vec<ListItem> = rows
         .into_iter()
         .skip(scroll)
         .take(inner.height as usize)
         .enumerate()
-        .map(|(relative, item)| {
-            // `relative` counts from the top of the scroll window; add `scroll`
-            // to compare against the absolute selection index.
+        .map(|(relative, row)| {
+            let item = ListItem::new(Line::from(row));
             if relative + scroll == spec.selected {
                 item.style(
                     fg_style(theme.modal_selected_fg.color())
@@ -4432,10 +4506,24 @@ fn render_tagged_picker_table(
         }
     }
 
+    let inner = render_panel(frame, popup, theme, spec.title, spec.accent);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    if filter.matches.is_empty() {
+        render_picker_empty(frame, inner, &spec, theme);
+        render_filter_overlay(frame, popup, spec, theme);
+        return;
+    }
+    let scroll = spec
+        .selected
+        .saturating_sub(inner.height.saturating_sub(1) as usize);
     let rows: Vec<Row> = filter
         .matches
         .iter()
         .enumerate()
+        .skip(scroll)
+        .take(inner.height as usize)
         .filter_map(|(vis_i, &orig_i)| {
             let item = items.get(orig_i)?;
             // Cell styles are applied over the row style during rendering, so
@@ -4511,7 +4599,9 @@ fn render_tagged_picker_table(
         widths.push(Constraint::Length(badge_col as u16 + 1));
     }
     widths.push(Constraint::Min(0));
-    render_picker_table(frame, spec, rows, &widths, theme);
+    let table = Table::new(rows, widths).column_spacing(0);
+    frame.render_widget(table, inner);
+    render_filter_overlay(frame, popup, spec, theme);
 }
 
 fn render_agent_build_modal(
@@ -4637,42 +4727,4 @@ fn render_agent_build_modal(
         .wrap(Wrap { trim: false })
         .scroll((scroll_u16(scroll), 0));
     frame.render_widget(widget, inner);
-}
-
-/// Render a picker modal backed by a real [`Table`] with the given column
-/// constraints. The selected row is highlighted; per-cell styles set at build
-/// time are overridden for the selection only via row-level styling.
-fn render_picker_table(
-    frame: &mut Frame,
-    spec: PickerSpec<'_>,
-    rows: Vec<Row>,
-    widths: &[Constraint],
-    theme: &Theme,
-) {
-    let popup = spec.popup_rect;
-    let inner = render_panel(frame, popup, theme, spec.title, spec.accent);
-    if inner.width == 0 || inner.height == 0 {
-        return;
-    }
-    if rows.is_empty() {
-        render_picker_empty(frame, inner, &spec, theme);
-        render_filter_overlay(frame, popup, spec, theme);
-        return;
-    }
-
-    // Scroll the table so the selected row stays visible (same windowing as
-    // the list picker): rows above the viewport are skipped, and once the
-    // selection passes the bottom edge the window follows it down. Callers
-    // bake the selection highlight into the cell styles of the selected row.
-    let scroll = spec
-        .selected
-        .saturating_sub(inner.height.saturating_sub(1) as usize);
-    let table_rows: Vec<Row> = rows
-        .into_iter()
-        .skip(scroll)
-        .take(inner.height as usize)
-        .collect();
-    let table = Table::new(table_rows, widths.iter().copied()).column_spacing(0);
-    frame.render_widget(table, inner);
-    render_filter_overlay(frame, popup, spec, theme);
 }

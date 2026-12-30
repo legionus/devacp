@@ -52,7 +52,7 @@ use crate::tui::file_complete::{self, FileCompleteState, FileMatcher};
 use crate::tui::index::{AppView, IndexState};
 use crate::tui::picker_filter::PickerFilter;
 use crate::tui::slash_complete::{self, SlashCompleteState, SlashMatcher};
-use crate::tui::transcript_cache::TranscriptRenderCache;
+use crate::tui::transcript_cache::{TranscriptRenderCache, UiRenderCaches};
 use crate::util::truncate_chars;
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
@@ -888,6 +888,8 @@ pub(crate) struct AppState {
     pub plan_banner_mode: PlanBannerMode,
     /// Per-item rendered-line cache for the virtualized transcript view.
     pub transcript_cache: TranscriptRenderCache,
+    /// Cached rendered diffs, markdown blocks, and wrapped help sections.
+    pub(crate) ui_caches: UiRenderCaches,
     /// Minimum event seq currently resident in `items` (windowed history).
     /// `None` means the full transcript is loaded or no session is attached.
     pub window_start_seq: Option<i64>,
@@ -1297,6 +1299,7 @@ impl AppState {
             last_updated_plan_id: None,
             plan_banner_mode: PlanBannerMode::default(),
             transcript_cache: TranscriptRenderCache::new(),
+            ui_caches: UiRenderCaches::default(),
             window_start_seq: None,
             chat_focus: ChatFocus::Input,
             selected_message_key: None,

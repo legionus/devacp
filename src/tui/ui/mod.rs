@@ -48,7 +48,6 @@ pub(super) use ratatui::widgets::{
     Block, Cell, Clear, List, ListItem, Paragraph, Row, Scrollbar, ScrollbarOrientation,
     ScrollbarState, Table, Wrap,
 };
-pub(super) use std::path::Path;
 
 pub(super) const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 

@@ -228,11 +228,11 @@ fn build_plan_banner_header(app: &AppState, plan: &PlanState, inner_w: usize) ->
     gutter_line(Some(plan_gutter), spans)
 }
 
-fn render_plan_banner(frame: &mut Frame, area: Rect, app: &AppState) {
+fn render_plan_banner(frame: &mut Frame, area: Rect, app: &mut AppState) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let Some(plan) = app.featured_active_plan() else {
+    let Some(plan) = app.featured_active_plan().cloned() else {
         return;
     };
     let theme = &app.theme;
@@ -241,7 +241,7 @@ fn render_plan_banner(frame: &mut Frame, area: Rect, app: &AppState) {
     let mut out: Vec<Line<'static>> = Vec::with_capacity(area.height as usize);
 
     if app.plan_banner_mode == PlanBannerMode::Compact || area.height == 1 {
-        let mut spans = plan_banner_prefix_spans(app, plan);
+        let mut spans = plan_banner_prefix_spans(app, &plan);
         let hint = plan_banner_hint(app);
         let hint_w = display_width(&hint);
         let left_w = spans_width(&spans) as usize;
@@ -279,7 +279,7 @@ fn render_plan_banner(frame: &mut Frame, area: Rect, app: &AppState) {
         }
         out.push(gutter_line(Some(plan_gutter), spans));
     } else {
-        out.push(build_plan_banner_header(app, plan, inner_w));
+        out.push(build_plan_banner_header(app, &plan, inner_w));
         let body_rows = area.height.saturating_sub(1) as usize;
         match &plan.content {
             PlanContent::Items { entries } => {
@@ -343,16 +343,39 @@ fn render_plan_banner(frame: &mut Frame, area: Rect, app: &AppState) {
                 }
             }
             PlanContent::Markdown { content, .. } => {
-                let mut rendered = Vec::new();
-                render_markdown_lines(content, inner_w.max(8), theme, &mut rendered);
+                let md_w = inner_w.max(8);
+                let content_hash = crate::tui::transcript_cache::render_cache_hash(content);
+                let cache_hit = app.ui_caches.plan_banner_md.as_ref().is_some_and(|c| {
+                    c.content_hash == content_hash && c.width == md_w && c.theme == app.theme
+                });
+                if !cache_hit {
+                    let mut rendered = Vec::new();
+                    render_markdown_lines(content, md_w, &app.theme, &mut rendered);
+                    app.ui_caches.plan_banner_md =
+                        Some(crate::tui::transcript_cache::CachedMarkdownLines {
+                            key_id: String::new(),
+                            version: 0,
+                            content_hash,
+                            width: md_w,
+                            theme: app.theme.clone(),
+                            lines: rendered,
+                        });
+                }
+                let theme = &app.theme;
+                let rendered = app
+                    .ui_caches
+                    .plan_banner_md
+                    .as_ref()
+                    .map(|c| c.lines.as_slice())
+                    .unwrap_or_default();
                 let truncated = rendered.len() > body_rows;
                 let take = if truncated {
                     body_rows.saturating_sub(1)
                 } else {
                     body_rows
                 };
-                for line in rendered.into_iter().take(take) {
-                    out.push(gutter_line(Some(plan_gutter), line.spans));
+                for line in rendered.iter().take(take) {
+                    out.push(gutter_line(Some(plan_gutter), line.spans.clone()));
                 }
                 if truncated {
                     let remaining = content.lines().count().saturating_sub(take);
@@ -721,16 +744,89 @@ fn get_or_render_block<'a>(
     cache.get(idx)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ToolGroupSlot {
-    Normal,
-    GroupHeader {
-        count: usize,
-        reads: usize,
-        searches: usize,
-        other: usize,
-    },
-    FoldedMember,
+use crate::tui::transcript_cache::ToolGroupSlot;
+
+fn estimate_wrapped_lines(text: &str, width: usize) -> usize {
+    let w = width.max(1);
+    text.lines()
+        .map(|l| (display_width(l).div_ceil(w)).max(1))
+        .sum::<usize>()
+        .max(1)
+}
+
+fn estimate_item_height(item: &ChatItem, width: usize, show_thoughts: bool) -> usize {
+    match item {
+        ChatItem::ThoughtBlock { text, .. } => {
+            if !show_thoughts {
+                0
+            } else {
+                estimate_wrapped_lines(text, width)
+            }
+        }
+        ChatItem::UserMessage { text, .. } | ChatItem::AssistantMessage { text, .. } => {
+            estimate_wrapped_lines(text, width)
+        }
+        ChatItem::ToolCallBlock {
+            output_preview,
+            display,
+            ..
+        } => {
+            let body_lines = if let Some(d) = display {
+                let extra = match &d.body {
+                    crate::tool_display::ToolDisplayBody::None => 0,
+                    crate::tool_display::ToolDisplayBody::Lines { rows, .. } => rows.len(),
+                    crate::tool_display::ToolDisplayBody::Diff {
+                        header_row,
+                        lines,
+                        footer,
+                    } => {
+                        lines.len()
+                            + usize::from(header_row.is_some())
+                            + usize::from(footer.is_some())
+                    }
+                    crate::tool_display::ToolDisplayBody::Command {
+                        stdout_lines,
+                        stderr_lines,
+                        footer,
+                        error,
+                        ..
+                    } => {
+                        stdout_lines.len()
+                            + stderr_lines.len()
+                            + usize::from(!footer.is_empty())
+                            + usize::from(error.is_some())
+                            + 1
+                    }
+                };
+                extra.saturating_add(1)
+            } else if let Some(preview) = output_preview.as_deref()
+                && !preview.is_empty()
+            {
+                estimate_wrapped_lines(preview, width).min(16)
+            } else {
+                1
+            };
+            body_lines.saturating_add(1)
+        }
+        ChatItem::SystemNotice(text) => estimate_wrapped_lines(text, width),
+    }
+}
+
+fn recompute_item_offsets(item_heights: &[usize]) -> (Vec<usize>, usize, Option<usize>) {
+    let last_visible_idx = item_heights.iter().rposition(|&h| h > 0);
+    let mut total_lines = 0usize;
+    let mut item_offsets = Vec::with_capacity(item_heights.len());
+    for (idx, &h) in item_heights.iter().enumerate() {
+        item_offsets.push(total_lines);
+        if h == 0 {
+            continue;
+        }
+        total_lines += h;
+        if last_visible_idx.is_some_and(|last| idx < last) {
+            total_lines += 1;
+        }
+    }
+    (item_offsets, total_lines, last_visible_idx)
 }
 
 fn classify_tool_group_item(item: &ChatItem, counts: &mut (usize, usize, usize)) {
@@ -869,102 +965,146 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
         search_preview_lines: app.search_preview_lines,
     };
 
-    let group_slots = if app.collapse_tools {
-        compute_tool_group_slots(&app.items)
-    } else {
-        Vec::new()
-    };
-    let slot_at = |idx: usize| {
-        group_slots
-            .get(idx)
-            .copied()
-            .unwrap_or(ToolGroupSlot::Normal)
-    };
-    // Pass A: ensure every item has a known line count (rendering missing
-    // blocks), compute `item_heights`, `total_lines`, and `item_offsets`.
-    // Hidden ThoughtBlocks (0 rendered lines) and folded tool group members
-    // emit 0 lines and no spacer. Messages are no longer separated by `─`
-    // rules; the background color does that job.
+    if !app
+        .transcript_cache
+        .has_tool_group_slots(app.collapse_tools)
+    {
+        let slots = if app.collapse_tools {
+            compute_tool_group_slots(&app.items)
+        } else {
+            Vec::new()
+        };
+        app.transcript_cache
+            .store_tool_group_slots(app.collapse_tools, slots);
+    }
+    let collapse_tools = app.collapse_tools;
+    let visible_height = area.height as usize;
+    let sel_idx_opt = (app.chat_focus == ChatFocus::Transcript)
+        .then(|| app.selected_message_index())
+        .flatten();
+
+    // Pass A: use cached exact heights where available and fast arithmetic
+    // estimates for uncached offscreen blocks so resize stays responsive.
     let mut item_heights: Vec<usize> = Vec::with_capacity(app.items.len());
     for (idx, item) in app.items.iter().enumerate() {
-        let h = match slot_at(idx) {
+        let h = match app.transcript_cache.tool_group_slot(collapse_tools, idx) {
             ToolGroupSlot::FoldedMember => 0,
             ToolGroupSlot::GroupHeader { .. } => 1,
-            ToolGroupSlot::Normal => {
-                if app.transcript_cache.count(idx).is_none() {
-                    let block = render_item_block(item, &block_opts);
-                    app.transcript_cache.store(idx, block);
-                }
-                app.transcript_cache.count(idx).unwrap_or(0)
-            }
+            ToolGroupSlot::Normal => app
+                .transcript_cache
+                .count(idx)
+                .unwrap_or_else(|| estimate_item_height(item, width, app.show_thoughts)),
         };
         item_heights.push(h);
     }
-    let last_visible_idx = item_heights.iter().rposition(|&h| h > 0);
-    let mut total_lines = 0usize;
-    let mut item_offsets: Vec<usize> = Vec::with_capacity(app.items.len());
-    for (idx, &h) in item_heights.iter().enumerate() {
-        item_offsets.push(total_lines);
-        if h == 0 {
-            continue;
-        }
-        total_lines += h;
-        // Blank spacer line between consecutive visible messages so they do
-        // not run into each other (the transcript background shows through it).
-        if last_visible_idx.is_some_and(|last| idx < last) {
-            total_lines += 1;
-        }
-    }
 
-    // Compute selected message's absolute line range after all offsets known.
-    let mut selected_line_range: Option<(usize, usize)> = None;
-    if app.chat_focus == ChatFocus::Transcript
-        && let Some(sel_idx) = app.selected_message_index()
-        && let Some(&abs_start) = item_offsets.get(sel_idx)
-    {
-        match slot_at(sel_idx) {
-            ToolGroupSlot::FoldedMember => {}
-            ToolGroupSlot::GroupHeader { .. } => {
-                selected_line_range = Some((abs_start, abs_start + 1));
-            }
-            ToolGroupSlot::Normal => {
-                if let Some(block) =
-                    get_or_render_block(&mut app.transcript_cache, &app.items, sel_idx, &block_opts)
-                {
-                    selected_line_range =
-                        Some((abs_start + block.msg_start, abs_start + block.msg_end));
+    let mut item_offsets: Vec<usize>;
+    let mut total_lines: usize;
+    let mut last_visible_idx: Option<usize>;
+    let mut selected_line_range: Option<(usize, usize)>;
+
+    // Materialize exact rendered blocks only for items intersecting the viewport
+    // (plus the selected item when transcript focus is active), converging in
+    // at most 3 iterations so scrolling and selection remain pixel-exact.
+    let mut iter = 0usize;
+    loop {
+        (item_offsets, total_lines, last_visible_idx) = recompute_item_offsets(&item_heights);
+
+        selected_line_range = None;
+        if let Some(sel_idx) = sel_idx_opt
+            && let Some(&abs_start) = item_offsets.get(sel_idx)
+        {
+            match app
+                .transcript_cache
+                .tool_group_slot(collapse_tools, sel_idx)
+            {
+                ToolGroupSlot::FoldedMember => {}
+                ToolGroupSlot::GroupHeader { .. } => {
+                    selected_line_range = Some((abs_start, abs_start + 1));
+                }
+                ToolGroupSlot::Normal => {
+                    if let Some(block) = get_or_render_block(
+                        &mut app.transcript_cache,
+                        &app.items,
+                        sel_idx,
+                        &block_opts,
+                    ) {
+                        let exact_h = block.lines.len();
+                        if let Some(slot) = item_heights.get_mut(sel_idx)
+                            && *slot != exact_h
+                        {
+                            *slot = exact_h;
+                            (item_offsets, total_lines, last_visible_idx) =
+                                recompute_item_offsets(&item_heights);
+                        }
+                        if let Some(&updated_start) = item_offsets.get(sel_idx) {
+                            selected_line_range = Some((
+                                updated_start + block.msg_start,
+                                updated_start + block.msg_end,
+                            ));
+                        }
+                    }
                 }
             }
         }
-    }
 
-    let visible_height = area.height as usize;
-    app.max_scroll = total_lines.saturating_sub(visible_height);
-    // Follow-selection only applies while the selection is pinned. Manual
-    // scrolling (PageUp/PageDown) clears the pin so a message taller than the
-    // viewport can be scrolled through; moving the selection re-pins it.
-    if app.chat_focus == ChatFocus::Transcript
-        && app.selection_pinned
-        && let Some((sel_start, sel_end)) = selected_line_range
-        && visible_height > 0
-    {
-        if sel_start < app.scroll_offset {
-            app.scroll_offset = sel_start;
-        } else if sel_end > app.scroll_offset + visible_height {
-            app.scroll_offset = sel_end.saturating_sub(visible_height).min(sel_start);
-        }
-        app.scroll_offset = app.scroll_offset.min(app.max_scroll);
-        app.auto_scroll = false;
-    } else if app.auto_scroll {
-        app.scroll_offset = app.max_scroll;
-        app.has_unseen_output = false;
-    } else {
-        app.scroll_offset = app.scroll_offset.min(app.max_scroll);
-        if app.scroll_offset >= app.max_scroll {
-            app.has_unseen_output = false;
-            if app.chat_focus == ChatFocus::Input {
-                app.auto_scroll = true;
+        app.max_scroll = total_lines.saturating_sub(visible_height);
+        if app.chat_focus == ChatFocus::Transcript
+            && app.selection_pinned
+            && let Some((sel_start, sel_end)) = selected_line_range
+            && visible_height > 0
+        {
+            if sel_start < app.scroll_offset {
+                app.scroll_offset = sel_start;
+            } else if sel_end > app.scroll_offset + visible_height {
+                app.scroll_offset = sel_end.saturating_sub(visible_height).min(sel_start);
             }
+            app.scroll_offset = app.scroll_offset.min(app.max_scroll);
+            app.auto_scroll = false;
+        } else if app.auto_scroll {
+            app.scroll_offset = app.max_scroll;
+            app.has_unseen_output = false;
+        } else {
+            app.scroll_offset = app.scroll_offset.min(app.max_scroll);
+            if app.scroll_offset >= app.max_scroll {
+                app.has_unseen_output = false;
+                if app.chat_focus == ChatFocus::Input {
+                    app.auto_scroll = true;
+                }
+            }
+        }
+
+        let window_start = app.scroll_offset;
+        let window_end = window_start.saturating_add(visible_height);
+        let mut changed_height = false;
+        for idx in 0..app.items.len() {
+            if app.transcript_cache.tool_group_slot(collapse_tools, idx) != ToolGroupSlot::Normal {
+                continue;
+            }
+            let Some(&offset) = item_offsets.get(idx) else {
+                continue;
+            };
+            let est_h = item_heights.get(idx).copied().unwrap_or(0);
+            if offset > window_end || offset.saturating_add(est_h) < window_start {
+                continue;
+            }
+            if app.transcript_cache.count(idx).is_none()
+                && let Some(item) = app.items.get(idx)
+            {
+                let block = render_item_block(item, &block_opts);
+                let exact_h = block.lines.len();
+                app.transcript_cache.store(idx, block);
+                if exact_h != est_h
+                    && let Some(slot) = item_heights.get_mut(idx)
+                {
+                    *slot = exact_h;
+                    changed_height = true;
+                }
+            }
+        }
+        iter += 1;
+        if !changed_height || iter >= 3 {
+            break;
         }
     }
 
@@ -984,7 +1124,7 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
         if h == 0 {
             continue;
         }
-        match slot_at(idx) {
+        match app.transcript_cache.tool_group_slot(collapse_tools, idx) {
             ToolGroupSlot::FoldedMember => continue,
             ToolGroupSlot::GroupHeader {
                 count,
@@ -1002,8 +1142,7 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                 line_cursor += 1;
             }
             ToolGroupSlot::Normal => {
-                let n = app.transcript_cache.count(idx).unwrap_or(0);
-                if line_cursor + n > app.scroll_offset
+                if line_cursor + h > app.scroll_offset
                     && let Some(block) =
                         get_or_render_block(&mut app.transcript_cache, &app.items, idx, &block_opts)
                 {
@@ -1059,7 +1198,7 @@ fn render_transcript(frame: &mut Frame, area: Rect, app: &mut AppState) {
                     }
                     visible.extend(sliced);
                 }
-                line_cursor += n;
+                line_cursor += h;
             }
         }
         if last_visible_idx.is_some_and(|last| idx < last) {

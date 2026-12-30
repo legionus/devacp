@@ -556,15 +556,7 @@ impl<'a> MdRenderer<'a> {
 
         let sep_overhead = 3 * ncols.saturating_sub(1);
         let max_total = self.width.saturating_sub(sep_overhead).max(ncols);
-        while col_widths.iter().sum::<usize>() > max_total {
-            let Some(widest) = col_widths.iter_mut().max() else {
-                break;
-            };
-            if *widest <= 1 {
-                break;
-            }
-            *widest -= 1;
-        }
+        shrink_table_widths(&mut col_widths, max_total);
 
         for row in &tbl.head {
             self.push_table_row(row, &col_widths, &tbl.alignments);
@@ -668,6 +660,55 @@ fn append_merged_span(target: &mut Vec<Span<'static>>, span: Span<'static>) {
     target.push(span);
 }
 
+fn append_merged_str(target: &mut Vec<Span<'static>>, text: &str, style: Style) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = target.last_mut()
+        && last.style == style
+    {
+        last.content.to_mut().push_str(text);
+        return;
+    }
+    target.push(Span::styled(text.to_string(), style));
+}
+
+pub(crate) fn shrink_table_widths(col_widths: &mut [usize], max_total: usize) {
+    let total: usize = col_widths.iter().sum();
+    if total <= max_total || col_widths.is_empty() {
+        return;
+    }
+    let mut order: Vec<(usize, usize)> = col_widths.iter().copied().enumerate().collect();
+    order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut excess = total - max_total;
+    for k in 0..order.len() {
+        let Some(&(_, cur)) = order.get(k) else {
+            break;
+        };
+        let next = order.get(k + 1).map_or(1, |&(_, w)| w).max(1);
+        let gap = cur.saturating_sub(next);
+        let count = k + 1;
+        let step = gap.saturating_mul(count);
+        if excess >= step {
+            excess -= step;
+            continue;
+        }
+        let drop_each = excess / count;
+        let rem = excess % count;
+        let target = cur.saturating_sub(drop_each).max(1);
+        for (j, &(col_idx, _)) in order.iter().take(count).enumerate() {
+            if let Some(slot) = col_widths.get_mut(col_idx) {
+                *slot = target.saturating_sub(usize::from(j < rem)).max(1);
+            }
+        }
+        return;
+    }
+    for slot in col_widths.iter_mut() {
+        *slot = 1;
+    }
+}
+
 #[derive(Clone)]
 enum WrapToken {
     Space(Style),
@@ -739,10 +780,7 @@ fn wrap_styled_spans(
                 let space_w = usize::from(pending_space.is_some() && cur_w > 0);
                 if cur_w > 0 && cur_w + space_w + word_w <= max_w {
                     if let Some(sp_style) = pending_space {
-                        append_merged_span(
-                            &mut current,
-                            Span::styled(" ".to_string(), space_style.patch(sp_style)),
-                        );
+                        append_merged_str(&mut current, " ", space_style.patch(sp_style));
                         cur_w += 1;
                     }
                     for (txt, st) in pieces {
@@ -769,7 +807,7 @@ fn wrap_styled_spans(
                                 lines.push(std::mem::take(&mut current));
                                 cur_w = 0;
                             }
-                            append_merged_span(&mut current, Span::styled(g.to_string(), st));
+                            append_merged_str(&mut current, g, st);
                             cur_w += gw;
                         }
                     }
@@ -799,7 +837,7 @@ fn wrap_styled_code_line(segments: &[(String, Style)], width: usize) -> Vec<Vec<
                         lines.push(std::mem::take(&mut current));
                         cur_w = 0;
                     }
-                    append_merged_span(&mut current, Span::styled(" ".to_string(), *style));
+                    append_merged_str(&mut current, " ", *style);
                     cur_w += 1;
                 }
                 continue;
@@ -809,7 +847,7 @@ fn wrap_styled_code_line(segments: &[(String, Style)], width: usize) -> Vec<Vec<
                 lines.push(std::mem::take(&mut current));
                 cur_w = 0;
             }
-            append_merged_span(&mut current, Span::styled(g.to_string(), *style));
+            append_merged_str(&mut current, g, *style);
             cur_w += gw;
         }
     }

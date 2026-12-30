@@ -254,7 +254,7 @@ fn render_sessions_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
             let is_selected = row_idx == app.index.selected_row;
             let is_marked_del = app.index.marked_delete.contains(&s.id);
             let is_current = app.devacp_session_id.as_deref() == Some(s.id.as_str());
-            let repo_missing = !Path::new(&s.repo_root).exists();
+            let repo_missing = app.index.missing_repos.contains(&s.repo_root);
 
             let f0 = if is_marked_del {
                 'D'
@@ -410,7 +410,7 @@ fn render_memories_table(frame: &mut Frame, area: Rect, app: &mut AppState) {
     {
         let is_selected = row_idx == app.index.selected_memory_row;
         let is_marked_del = app.index.marked_delete_memories.contains(&m.id);
-        let repo_missing = !Path::new(&m.repo_root).exists();
+        let repo_missing = app.index.missing_repos.contains(&m.repo_root);
 
         let f0 = if is_marked_del { 'D' } else { ' ' };
         let f1 = if repo_missing {

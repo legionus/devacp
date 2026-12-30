@@ -38,6 +38,8 @@ pub(crate) struct IndexState {
     pub memory_sort: MemorySort,
     pub limit_query: String,
     pub status_flash: Option<String>,
+    /// Cached repository roots that did not exist on disk during the last `refresh`.
+    pub missing_repos: HashSet<String>,
 }
 
 impl IndexState {
@@ -59,6 +61,22 @@ impl IndexState {
             memory_sort: MemorySort::DateDesc,
             limit_query: String::new(),
             status_flash: None,
+            missing_repos: HashSet::new(),
+        }
+    }
+
+    pub(crate) fn refresh_missing_repos(&mut self) {
+        self.missing_repos.clear();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for root in self
+            .rows
+            .iter()
+            .map(|r| r.summary.repo_root.as_str())
+            .chain(self.memory_rows.iter().map(|m| m.repo_root.as_str()))
+        {
+            if seen.insert(root) && !std::path::Path::new(root).exists() {
+                self.missing_repos.insert(root.to_string());
+            }
         }
     }
 
@@ -118,6 +136,7 @@ impl IndexState {
             self.selected_memory_row = self.selected_memory_row.min(self.memory_rows.len() - 1);
         }
 
+        self.refresh_missing_repos();
         Ok(())
     }
 

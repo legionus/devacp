@@ -270,11 +270,26 @@ pub(super) fn render_command_popup(
         .selected
         .saturating_sub(popup.height.saturating_sub(1) as usize);
 
-    let rows: Vec<Row> = state
+    let visible_indices: Vec<(usize, usize)> = state
         .matches
         .iter()
+        .copied()
         .enumerate()
-        .map(|(i, &idx)| {
+        .skip(scroll)
+        .take(popup.height as usize)
+        .collect();
+    let inner_width = popup.width.saturating_sub(2) as usize;
+    let label_col = visible_indices
+        .iter()
+        .filter_map(|&(_, idx)| matcher.command(idx))
+        .map(|cmd| label_of(cmd).chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(inner_width.saturating_sub(12));
+
+    let rows: Vec<Row> = visible_indices
+        .into_iter()
+        .map(|(i, idx)| {
             let Some(cmd) = matcher.command(idx) else {
                 return Row::new(vec![Cell::from(""), Cell::from("")]);
             };
@@ -315,25 +330,8 @@ pub(super) fn render_command_popup(
         })
         .collect();
 
-    let visible: Vec<&SlashCommand> = state
-        .matches
-        .iter()
-        .skip(scroll)
-        .take(popup.height as usize)
-        .filter_map(|&idx| matcher.command(idx))
-        .collect();
-    let inner_width = popup.width.saturating_sub(2) as usize;
-    let label_col = visible
-        .iter()
-        .map(|cmd| label_of(cmd).chars().count())
-        .max()
-        .unwrap_or(0)
-        .min(inner_width.saturating_sub(12));
     let table = Table::new(
-        rows.into_iter()
-            .skip(scroll)
-            .take(popup.height as usize)
-            .collect::<Vec<_>>(),
+        rows,
         [Constraint::Length(label_col as u16 + 1), Constraint::Min(0)],
     )
     .column_spacing(0)
