@@ -209,10 +209,10 @@ agent custom {
     assert_eq!(cfg.interactive_shell.as_deref(), Some("/bin/bash"));
     assert_eq!(
         cfg.clipboard_command,
-        Some(ClipboardCommand {
-            program: "xclip".into(),
-            args: vec!["-selection".into(), "clipboard".into()],
-        })
+        Some(ClipboardCommand::new(
+            "xclip",
+            vec!["-selection".into(), "clipboard".into()],
+        ))
     );
     assert_eq!(cfg.edit_preview_lines, 0);
     assert_eq!(cfg.search_preview_lines, 0);

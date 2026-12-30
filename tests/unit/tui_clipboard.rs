@@ -89,10 +89,7 @@ fn configured_clipboard_command_pipes_stdin_and_reports_errors() {
     let dir = tempfile::tempdir().unwrap();
     let out_path = dir.path().join("captured.txt");
 
-    let cmd = ClipboardCommand {
-        program: "tee".into(),
-        args: vec![out_path.to_string_lossy().into_owned()],
-    };
+    let cmd = ClipboardCommand::new("tee", vec![out_path.to_string_lossy().into_owned()]);
     let payload = "diff --git a/x b/x\n+Привет мир\n";
     let res = try_system_clipboard(payload, Some(&cmd));
     assert_eq!(res.backend.as_deref(), Some("tee"));
@@ -117,10 +114,7 @@ fn configured_clipboard_command_pipes_stdin_and_reports_errors() {
     };
     assert_eq!(captured, payload);
 
-    let missing = ClipboardCommand {
-        program: "definitely-nonexistent-clipboard-bin-xyz".into(),
-        args: vec![],
-    };
+    let missing = ClipboardCommand::new("definitely-nonexistent-clipboard-bin-xyz", vec![]);
     let fail_res = try_system_clipboard(payload, Some(&missing));
     assert!(fail_res.backend.is_none());
     assert!(fail_res.error.as_deref().is_some_and(|e| {

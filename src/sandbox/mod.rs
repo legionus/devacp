@@ -22,11 +22,8 @@ use crate::validate::{
 };
 use anyhow::{Context, Result, anyhow};
 use schemars::JsonSchema;
-use serde::de::{self, Deserializer, SeqAccess, Visitor};
-use serde::ser::Serializer;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -431,109 +428,16 @@ fn default_prepare_timeout_sec() -> u64 {
     DEFAULT_PREPARE_TIMEOUT_SEC
 }
 
+pub(crate) use crate::shell_command::{SandboxPolicy, ShellCommand};
+
 /// Shell command used to run `sandbox_prepare` strings inside a sandbox.
 /// Accepts either a command string (`"/bin/bash"` or `"/bin/bash -ec"`) or
 /// an argv list (`["/bin/bash", "-euo", "pipefail", "-c"]`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SandboxShell {
-    pub program: String,
-    pub args: Vec<String>,
-}
+pub(crate) type SandboxShell = ShellCommand<SandboxPolicy>;
 
 impl SandboxShell {
     pub(crate) fn default_posix() -> Self {
-        Self {
-            program: "/bin/sh".to_string(),
-            args: vec!["-c".to_string()],
-        }
-    }
-
-    pub(crate) fn parse_str(raw: &str) -> Result<Self> {
-        let (program, args) = crate::config::parse_command_words(raw, "sandbox_shell")?;
-        let mut shell = Self { program, args };
-        if shell.args.is_empty() {
-            shell.args.push("-c".to_string());
-        }
-        Ok(shell)
-    }
-
-    pub(crate) fn from_parts(mut parts: Vec<String>) -> Result<Self> {
-        if parts.is_empty() {
-            return Err(anyhow!("sandbox_shell cannot be empty"));
-        }
-        for part in &parts {
-            validate_no_control_chars(part, "sandbox_shell")?;
-        }
-        let program = parts.remove(0);
-        if program.trim().is_empty() {
-            return Err(anyhow!("sandbox_shell program cannot be empty"));
-        }
-        if parts.is_empty() {
-            parts.push("-c".to_string());
-        }
-        Ok(Self {
-            program,
-            args: parts,
-        })
-    }
-
-    pub(crate) fn argv_for_command(&self, cmd: &str) -> Vec<String> {
-        let mut argv = Vec::with_capacity(2 + self.args.len());
-        argv.push(self.program.clone());
-        argv.extend(self.args.iter().cloned());
-        argv.push(cmd.to_string());
-        argv
-    }
-
-    pub(crate) fn validate(&self, label: &str) -> Result<()> {
-        if self.program.trim().is_empty() {
-            return Err(anyhow!("{label} program cannot be empty"));
-        }
-        validate_no_control_chars(&self.program, label)?;
-        for arg in &self.args {
-            validate_no_control_chars(arg, label)?;
-        }
-        Ok(())
-    }
-}
-
-impl Serialize for SandboxShell {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let mut parts = Vec::with_capacity(1 + self.args.len());
-        parts.push(self.program.as_str());
-        parts.extend(self.args.iter().map(String::as_str));
-        parts.serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for SandboxShell {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct SandboxShellVisitor;
-
-        impl<'de> Visitor<'de> for SandboxShellVisitor {
-            type Value = SandboxShell;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a shell command string or non-empty list of arguments")
-            }
-
-            fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
-                SandboxShell::parse_str(v).map_err(de::Error::custom)
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                let mut parts = Vec::new();
-                while let Some(elem) = seq.next_element::<String>()? {
-                    parts.push(elem);
-                }
-                SandboxShell::from_parts(parts).map_err(de::Error::custom)
-            }
-        }
-
-        deserializer.deserialize_any(SandboxShellVisitor)
+        Self::new("/bin/sh", vec!["-c".to_string()])
     }
 }
 

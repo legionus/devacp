@@ -22,6 +22,7 @@ mod refs;
 mod repo;
 mod sandbox;
 mod sessions;
+mod shell_command;
 mod skills;
 mod status_bar;
 mod system;

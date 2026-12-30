@@ -22,7 +22,7 @@ use crate::validate::{
     validate_temperature, validate_thinking_level,
 };
 use anyhow::{Context, Result, anyhow};
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::{BTreeMap, HashMap};
@@ -705,79 +705,11 @@ impl Default for McpConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ClipboardCommand {
-    pub program: String,
-    pub args: Vec<String>,
-}
+pub(crate) use crate::shell_command::{ClipboardPolicy, ShellCommand};
 
-impl ClipboardCommand {
-    pub(crate) fn parse_str(raw: &str) -> Result<Self> {
-        let (program, args) = parse_command_words(raw, "Clipboard command")?;
-        Ok(Self { program, args })
-    }
-
-    pub(crate) fn from_parts(mut parts: Vec<String>) -> Result<Self> {
-        if parts.is_empty() {
-            return Err(anyhow!("Clipboard command cannot be empty"));
-        }
-        for part in &parts {
-            validate_no_control_chars(part, "Clipboard command")?;
-        }
-        let program = parts.remove(0);
-        if program.trim().is_empty() {
-            return Err(anyhow!("Clipboard command program cannot be empty"));
-        }
-        Ok(Self {
-            program,
-            args: parts,
-        })
-    }
-}
-
-impl Serialize for ClipboardCommand {
-    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        if self.args.is_empty() {
-            serializer.serialize_str(&self.program)
-        } else {
-            let mut parts = Vec::with_capacity(1 + self.args.len());
-            parts.push(self.program.as_str());
-            parts.extend(self.args.iter().map(String::as_str));
-            parts.serialize(serializer)
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for ClipboardCommand {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        struct ClipboardCommandVisitor;
-
-        impl<'de> Visitor<'de> for ClipboardCommandVisitor {
-            type Value = ClipboardCommand;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a command string or non-empty list of command arguments")
-            }
-
-            fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Self::Value, E> {
-                ClipboardCommand::parse_str(v).map_err(de::Error::custom)
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> std::result::Result<Self::Value, A::Error> {
-                let mut parts = Vec::new();
-                while let Some(elem) = seq.next_element::<String>()? {
-                    parts.push(elem);
-                }
-                ClipboardCommand::from_parts(parts).map_err(de::Error::custom)
-            }
-        }
-
-        deserializer.deserialize_any(ClipboardCommandVisitor)
-    }
-}
+/// Clipboard command configuration: accepts either a command string or an
+/// argv list; shares its shape and plumbing with `crate::sandbox::SandboxShell`.
+pub(crate) type ClipboardCommand = ShellCommand<ClipboardPolicy>;
 
 #[derive(Debug, Clone)]
 pub(crate) struct AppConfig {
