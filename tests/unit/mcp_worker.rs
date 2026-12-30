@@ -861,6 +861,7 @@ async fn edit_worker_auto_restarts_safely_without_replaying_in_flight_apply_and_
 #[cfg(unix)]
 #[tokio::test]
 async fn edit_worker_proactively_restarts_in_background_on_process_exit_and_enforces_budget() {
+    use crate::lifecycle::ProcessWatcher;
     use std::sync::atomic::AtomicUsize;
     use tokio::process::ChildStdin;
 
@@ -945,11 +946,16 @@ async fn edit_worker_proactively_restarts_in_background_on_process_exit_and_enfo
         });
 
         let _ = spawn_tx.send(n);
-        Ok(LiveWorkerInstance::from_io_with_watchers(
-            BufReader::new(client_r),
-            client_w,
+        let watched = WatchedContainerProcess::from_watchers(
             Some(ProcessWatcher::spawn(child)),
             None,
+            None,
+            "Isolated MCP edit worker",
+        );
+        Ok(LiveWorkerInstance::from_io_with_watched(
+            BufReader::new(client_r),
+            client_w,
+            Some(watched),
         ))
     });
 
@@ -997,6 +1003,7 @@ async fn edit_worker_proactively_restarts_in_background_on_process_exit_and_enfo
 #[tokio::test]
 async fn repo_worker_proactively_restarts_in_background_on_podman_watcher_stop_and_not_on_shutdown()
 {
+    use crate::lifecycle::{PodmanContainerWatcher, ProcessWatcher};
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use tokio::process::ChildStdin;
 
@@ -1093,11 +1100,16 @@ async fn repo_worker_proactively_restarts_in_background_on_podman_watcher_stop_a
         });
 
         let _ = spawn_tx.send(n);
-        Ok(LiveWorkerInstance::from_io_with_watchers(
-            BufReader::new(client_r),
-            client_w,
+        let watched = WatchedContainerProcess::from_watchers(
             Some(ProcessWatcher::spawn(proc_child)),
             Some(podman_watcher),
+            None,
+            "Isolated MCP worker",
+        );
+        Ok(LiveWorkerInstance::from_io_with_watched(
+            BufReader::new(client_r),
+            client_w,
+            Some(watched),
         ))
     });
 

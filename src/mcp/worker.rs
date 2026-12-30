@@ -13,8 +13,8 @@
 use crate::agents::build_config::AgentBuildConfig;
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
 use crate::lifecycle::{
-    ContainerExit, DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW, PodmanContainerWatcher,
-    ProcessExit, ProcessWatcher, RestartBudget, format_exit_status,
+    ContainerProcessExit, DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW, RestartBudget,
+    WatchedContainerProcess,
 };
 use crate::mcp::edit::{
     PreparedFileOp, PreparedWrite, RepoEditArgs, apply_prepared_ops_blocking, prepare_repo_edit,
@@ -338,11 +338,9 @@ enum RoundTripError {
 struct LiveWorkerInstance {
     reader: Box<dyn AsyncBufRead + Unpin + Send>,
     writer: Option<Box<dyn AsyncWrite + Unpin + Send>>,
-    process_watcher: Option<ProcessWatcher>,
-    podman_watcher: Option<PodmanContainerWatcher>,
+    watched: Option<WatchedContainerProcess>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     stderr_task: Option<tokio::task::JoinHandle<()>>,
-    container_name: Option<String>,
 }
 
 impl LiveWorkerInstance {
@@ -352,15 +350,14 @@ impl LiveWorkerInstance {
         R: AsyncBufRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::from_io_with_watchers(reader, writer, None, None)
+        Self::from_io_with_watched(reader, writer, None)
     }
 
     #[cfg(test)]
-    fn from_io_with_watchers<R, W>(
+    fn from_io_with_watched<R, W>(
         reader: R,
         writer: W,
-        process_watcher: Option<ProcessWatcher>,
-        podman_watcher: Option<PodmanContainerWatcher>,
+        watched: Option<WatchedContainerProcess>,
     ) -> Self
     where
         R: AsyncBufRead + Unpin + Send + 'static,
@@ -369,15 +366,13 @@ impl LiveWorkerInstance {
         Self {
             reader: Box::new(reader),
             writer: Some(Box::new(writer)),
-            process_watcher,
-            podman_watcher,
+            watched,
             stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
             stderr_task: None,
-            container_name: None,
         }
     }
 
-    fn spawn_podman(container_name: String, args: &[String], label: &str) -> Result<Self> {
+    fn spawn_podman(container_name: String, args: &[String], label: &'static str) -> Result<Self> {
         let mut cmd = Command::new("podman");
         cmd.args(args)
             .stdin(Stdio::piped())
@@ -419,11 +414,13 @@ impl LiveWorkerInstance {
         Ok(Self {
             reader: Box::new(BufReader::new(stdout)),
             writer: Some(Box::new(stdin)),
-            process_watcher: Some(ProcessWatcher::spawn(child)),
-            podman_watcher: None,
+            watched: Some(WatchedContainerProcess::spawn(
+                child,
+                Some(container_name),
+                label,
+            )),
             stderr_tail,
             stderr_task,
-            container_name: Some(container_name),
         })
     }
 
@@ -431,52 +428,24 @@ impl LiveWorkerInstance {
     ///
     /// Must only be called after the startup ping handshake succeeds so
     /// `podman wait` does not race container creation.
-    fn start_podman_watcher(&mut self, label: &str) {
-        let Some(name) = self.container_name.clone() else {
-            return;
-        };
-        if self.podman_watcher.is_some() {
-            return;
-        }
-        match PodmanContainerWatcher::spawn(name.clone()) {
-            Ok(watcher) => self.podman_watcher = Some(watcher),
-            Err(err) => {
-                tracing::warn!(
-                    "Failed to spawn Podman container watcher for {label} '{name}': {err:#}"
-                );
-            }
+    fn start_podman_watcher(&mut self) {
+        if let Some(watched) = self.watched.as_mut() {
+            watched.start_podman_watcher();
         }
     }
 
-    fn subscribe_watchers(
-        &self,
-    ) -> (
-        Option<watch::Receiver<Option<ProcessExit>>>,
-        Option<watch::Receiver<Option<ContainerExit>>>,
-    ) {
-        (
-            self.process_watcher.as_ref().map(ProcessWatcher::subscribe),
-            self.podman_watcher
-                .as_ref()
-                .map(PodmanContainerWatcher::subscribe),
-        )
+    fn subscribe_exit(&self) -> Option<watch::Receiver<Option<ContainerProcessExit>>> {
+        self.watched
+            .as_ref()
+            .map(WatchedContainerProcess::subscribe)
     }
 
     fn is_alive(&self) -> bool {
-        if self.writer.is_none() {
-            return false;
-        }
-        if let Some(proc_watcher) = self.process_watcher.as_ref()
-            && !proc_watcher.is_alive()
-        {
-            return false;
-        }
-        if let Some(podman_watcher) = self.podman_watcher.as_ref()
-            && podman_watcher.is_stopped()
-        {
-            return false;
-        }
-        true
+        self.writer.is_some()
+            && self
+                .watched
+                .as_ref()
+                .is_none_or(WatchedContainerProcess::is_alive)
     }
 
     async fn teardown(mut self) {
@@ -484,16 +453,8 @@ impl LiveWorkerInstance {
             let _ = w.shutdown().await;
             drop(w);
         }
-        if let Some(mut podman_watcher) = self.podman_watcher.take() {
-            podman_watcher.cancel().await;
-        }
-        if let Some(mut proc_watcher) = self.process_watcher.take()
-            && proc_watcher.wait_exit(WORKER_SHUTDOWN_WAIT).await.is_err()
-        {
-            proc_watcher.kill_and_wait().await;
-        }
-        if let Some(name) = self.container_name.as_deref() {
-            crate::sandbox::podman::stop_container(name).await;
+        if let Some(watched) = self.watched.take() {
+            watched.teardown(WORKER_SHUTDOWN_WAIT).await;
         }
         if let Some(task) = self.stderr_task.take() {
             task.abort();
@@ -644,7 +605,7 @@ async fn run_handshake(
             }
         }
     }
-    live.start_podman_watcher(label);
+    live.start_podman_watcher();
     Ok(())
 }
 
@@ -690,9 +651,8 @@ enum WatchEvent {
     UnexpectedExit(String),
 }
 
-async fn wait_process_exit(
-    rx: Option<&mut watch::Receiver<Option<ProcessExit>>>,
-    label: &str,
+async fn wait_container_process_exit(
+    rx: Option<&mut watch::Receiver<Option<ContainerProcessExit>>>,
 ) -> WatchEvent {
     let Some(rx) = rx else {
         return std::future::pending().await;
@@ -702,27 +662,10 @@ async fn wait_process_exit(
         return std::future::pending().await;
     };
     match guard.as_ref() {
-        Some(ProcessExit::Exited(status)) => {
-            WatchEvent::UnexpectedExit(format_exit_status(label, *status))
+        Some(ContainerProcessExit::Unexpected { reason, .. }) => {
+            WatchEvent::UnexpectedExit(reason.clone())
         }
-        Some(ProcessExit::WaitError(err)) => {
-            WatchEvent::UnexpectedExit(format!("{label} wait error: {err}"))
-        }
-        Some(ProcessExit::KilledByCaller) | None => WatchEvent::StoppedByCaller,
-    }
-}
-
-async fn wait_podman_exit(rx: Option<&mut watch::Receiver<Option<ContainerExit>>>) -> WatchEvent {
-    let Some(rx) = rx else {
-        return std::future::pending().await;
-    };
-    let Ok(guard) = rx.wait_for(Option::is_some).await else {
-        // Watcher exited (e.g. exhausted podman wait retries); keep watching process_watcher.
-        return std::future::pending().await;
-    };
-    match guard.as_ref() {
-        Some(ContainerExit::Stopped { reason }) => WatchEvent::UnexpectedExit(reason.clone()),
-        Some(ContainerExit::Cancelled) | None => WatchEvent::StoppedByCaller,
+        Some(ContainerProcessExit::StoppedByCaller) | None => WatchEvent::StoppedByCaller,
     }
 }
 
@@ -743,8 +686,7 @@ fn spawn_supervisor(
             let Some(inner) = weak.upgrade() else {
                 break;
             };
-            let label = inner.label;
-            let (seen_version, watched_gen, mut proc_rx, mut podman_rx) = {
+            let (seen_version, watched_gen, mut exit_rx) = {
                 let state = tokio::select! {
                     guard = inner.state.lock() => guard,
                     _ = cancel_rx.wait_for(|&cancelled| cancelled) => break,
@@ -754,19 +696,19 @@ fn spawn_supervisor(
                 }
                 let seen_version = *version_rx.borrow_and_update();
                 let watched_gen = state.generation;
-                let (proc_rx, podman_rx) = if ignore_gen == Some(watched_gen) {
-                    (None, None)
+                let exit_rx = if ignore_gen == Some(watched_gen) {
+                    None
                 } else {
                     state
                         .live
                         .as_ref()
-                        .map_or((None, None), LiveWorkerInstance::subscribe_watchers)
+                        .and_then(LiveWorkerInstance::subscribe_exit)
                 };
-                (seen_version, watched_gen, proc_rx, podman_rx)
+                (seen_version, watched_gen, exit_rx)
             };
             drop(inner);
 
-            let event = if proc_rx.is_none() && podman_rx.is_none() {
+            let event = if exit_rx.is_none() {
                 tokio::select! {
                     _ = cancel_rx.wait_for(|&cancelled| cancelled) => WatchEvent::Cancelled,
                     res = version_rx.wait_for(|&v| v != seen_version) => {
@@ -785,8 +727,7 @@ fn spawn_supervisor(
                         }
                         WatchEvent::Resubscribe
                     }
-                    ev = wait_process_exit(proc_rx.as_mut(), label) => ev,
-                    ev = wait_podman_exit(podman_rx.as_mut()) => ev,
+                    ev = wait_container_process_exit(exit_rx.as_mut()) => ev,
                 }
             };
 
@@ -813,7 +754,11 @@ fn spawn_supervisor(
                         ignore_gen = None;
                         continue;
                     }
-                    if state.live.as_ref().is_some_and(LiveWorkerInstance::is_alive) {
+                    if state
+                        .live
+                        .as_ref()
+                        .is_some_and(LiveWorkerInstance::is_alive)
+                    {
                         continue;
                     }
                     match inner

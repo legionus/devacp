@@ -3,9 +3,7 @@
 use crate::acp::launcher::AgentLaunchSpec;
 use crate::acp::types::{AcpRpcError, JsonRpcError};
 use crate::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
-use crate::lifecycle::{
-    ContainerExit, PodmanContainerWatcher, ProcessExit, ProcessWatcher, format_exit_status,
-};
+use crate::lifecycle::{ContainerProcessExit, WatchedContainerProcess};
 use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -178,23 +176,13 @@ fn close_transport(
     deliver_events_nonblocking(event_tx, events);
 }
 
-fn process_exit_reason(exit: &ProcessExit) -> Option<String> {
-    match exit {
-        ProcessExit::Exited(status) => Some(format_exit_status("ACP agent", *status)),
-        ProcessExit::WaitError(err) => Some(format!("ACP agent wait failed: {err}")),
-        ProcessExit::KilledByCaller => None,
-    }
-}
-
 pub(crate) struct JsonRpcTransport {
     next_id: AtomicU64,
     writer_tx: mpsc::Sender<String>,
     pending: PendingMap,
     active_incoming: Arc<std::sync::Mutex<HashSet<RpcIdKey>>>,
     event_tx: mpsc::Sender<TransportEvent>,
-    process: Mutex<Option<ProcessWatcher>>,
-    podman_watcher: Mutex<Option<PodmanContainerWatcher>>,
-    podman_container_name: Option<String>,
+    watched: Mutex<Option<WatchedContainerProcess>>,
 }
 
 impl JsonRpcTransport {
@@ -249,9 +237,10 @@ impl JsonRpcTransport {
             map: HashMap::new(),
         }));
         let active_incoming = Arc::new(std::sync::Mutex::new(HashSet::new()));
-        let watcher = ProcessWatcher::spawn(child);
-        let mut proc_exit_rx_for_stdout = watcher.subscribe();
-        let mut proc_exit_rx_for_monitor = watcher.subscribe();
+        let watched =
+            WatchedContainerProcess::spawn(child, spec.podman_container_name.clone(), "ACP agent");
+        let mut exit_rx_for_stdout = watched.subscribe();
+        let mut exit_rx_for_monitor = watched.subscribe();
 
         // Dedicated writer task
         let writer_pending = Arc::clone(&pending);
@@ -298,29 +287,6 @@ impl JsonRpcTransport {
                     }
                 }
             }
-        });
-
-        // Process exit monitor task: catches exits where stdout stays open
-        // (e.g. lingering grandchild holding the pipe fd).
-        let monitor_pending = Arc::clone(&pending);
-        let monitor_active = Arc::clone(&active_incoming);
-        let monitor_event_tx = event_tx.clone();
-        tokio::spawn(async move {
-            let Some(reason) = ({
-                let Ok(guard) = proc_exit_rx_for_monitor.wait_for(Option::is_some).await else {
-                    return;
-                };
-                guard.as_ref().and_then(process_exit_reason)
-            }) else {
-                return;
-            };
-            tokio::time::sleep(PROCESS_EXIT_STDOUT_GRACE).await;
-            close_transport(
-                &monitor_pending,
-                &monitor_active,
-                &monitor_event_tx,
-                Some(reason),
-            );
         });
 
         // Dedicated stdout reader task
@@ -497,11 +463,14 @@ impl JsonRpcTransport {
             // actual exit code/signal when the process terminates normally.
             let reason = match tokio::time::timeout(
                 STDOUT_EOF_EXIT_WAIT,
-                proc_exit_rx_for_stdout.wait_for(Option::is_some),
+                exit_rx_for_stdout.wait_for(Option::is_some),
             )
             .await
             {
-                Ok(Ok(guard)) => guard.as_ref().and_then(process_exit_reason),
+                Ok(Ok(guard)) => match guard.as_ref() {
+                    Some(ContainerProcessExit::Unexpected { reason, .. }) => Some(reason.clone()),
+                    Some(ContainerProcessExit::StoppedByCaller) | None => None,
+                },
                 _ => None,
             };
             close_transport(
@@ -518,9 +487,40 @@ impl JsonRpcTransport {
             pending,
             active_incoming,
             event_tx,
-            process: Mutex::new(Some(watcher)),
-            podman_watcher: Mutex::new(None),
-            podman_container_name: spec.podman_container_name.clone(),
+            watched: Mutex::new(Some(watched)),
+        });
+
+        // Unified exit monitor task: catches child exits where stdout stays
+        // open (e.g. lingering grandchild) and Podman container stops.
+        let weak_transport = Arc::downgrade(&transport);
+        tokio::spawn(async move {
+            let (reason, from_container_watcher) = {
+                let Ok(guard) = exit_rx_for_monitor.wait_for(Option::is_some).await else {
+                    return;
+                };
+                match guard.as_ref() {
+                    Some(ContainerProcessExit::Unexpected {
+                        reason,
+                        from_container_watcher,
+                    }) => (reason.clone(), *from_container_watcher),
+                    Some(ContainerProcessExit::StoppedByCaller) | None => return,
+                }
+            };
+            if !from_container_watcher {
+                tokio::time::sleep(PROCESS_EXIT_STDOUT_GRACE).await;
+            }
+            let Some(this) = weak_transport.upgrade() else {
+                return;
+            };
+            close_transport(
+                &this.pending,
+                &this.active_incoming,
+                &this.event_tx,
+                Some(reason),
+            );
+            if from_container_watcher && let Some(watched) = this.watched.lock().await.as_mut() {
+                watched.kill_process().await;
+            }
         });
 
         Ok((transport, event_rx))
@@ -535,49 +535,13 @@ impl JsonRpcTransport {
 
     /// Start watching the Podman container backing this transport (called
     /// after `initialize()` succeeds so the container already exists).
-    pub(crate) async fn start_podman_watcher(self: &Arc<Self>) {
-        let Some(container_name) = self.podman_container_name.clone() else {
-            return;
-        };
+    pub(crate) async fn start_podman_watcher(&self) {
         if self.is_closed() {
             return;
         }
-        let watcher = match PodmanContainerWatcher::spawn(container_name.clone()) {
-            Ok(w) => w,
-            Err(err) => {
-                tracing::warn!(
-                    "Failed to spawn Podman container watcher for ACP agent '{container_name}': {err:#}"
-                );
-                return;
-            }
-        };
-        let mut container_rx = watcher.subscribe();
-        *self.podman_watcher.lock().await = Some(watcher);
-        let weak_this = Arc::downgrade(self);
-        tokio::spawn(async move {
-            let reason = {
-                let Ok(guard) = container_rx.wait_for(Option::is_some).await else {
-                    return;
-                };
-                match guard.as_ref() {
-                    Some(ContainerExit::Stopped { reason }) => reason.clone(),
-                    _ => return,
-                }
-            };
-            let Some(this) = weak_this.upgrade() else {
-                return;
-            };
-            close_transport(
-                &this.pending,
-                &this.active_incoming,
-                &this.event_tx,
-                Some(reason),
-            );
-            let proc_opt = this.process.lock().await.take();
-            if let Some(mut proc_watcher) = proc_opt {
-                proc_watcher.kill_and_wait().await;
-            }
-        });
+        if let Some(watched) = self.watched.lock().await.as_mut() {
+            watched.start_podman_watcher();
+        }
     }
 
     pub(crate) fn next_request_id(&self) -> u64 {
@@ -771,29 +735,20 @@ impl JsonRpcTransport {
     }
 
     pub(crate) async fn shutdown(&self) {
-        let podman_watcher = self.podman_watcher.lock().await.take();
-        if let Some(mut watcher) = podman_watcher {
-            watcher.cancel().await;
-        }
-        let proc_watcher = self.process.lock().await.take();
-        if let Some(mut watcher) = proc_watcher {
-            watcher.kill_and_wait().await;
+        if let Some(watched) = self.watched.lock().await.take() {
+            watched.teardown(Duration::ZERO).await;
         }
         close_transport(&self.pending, &self.active_incoming, &self.event_tx, None);
-
-        if let Some(container_name) = self.podman_container_name.as_deref() {
-            crate::sandbox::podman::stop_container(container_name).await;
-        }
     }
 
     #[cfg(test)]
     pub(crate) async fn try_wait_exited(&self) -> Result<bool> {
         Ok(self
-            .process
+            .watched
             .lock()
             .await
             .as_ref()
-            .is_none_or(|p| !p.is_alive()))
+            .is_none_or(|w| !w.is_alive()))
     }
 
     #[cfg(test)]

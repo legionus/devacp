@@ -6,6 +6,7 @@
 use anyhow::Result;
 use std::collections::VecDeque;
 use std::process::ExitStatus;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::process::Child;
 use tokio::sync::{oneshot, watch};
@@ -269,6 +270,227 @@ impl Drop for PodmanContainerWatcher {
         }
         if !self.task.is_finished() {
             self.task.abort();
+        }
+    }
+}
+
+/// Unified termination event broadcast by [`WatchedContainerProcess`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ContainerProcessExit {
+    /// Underlying child process or Podman container terminated unexpectedly.
+    Unexpected {
+        reason: String,
+        /// `true` when termination was reported by [`PodmanContainerWatcher`]
+        /// rather than [`ProcessWatcher`].
+        from_container_watcher: bool,
+    },
+    /// Caller explicitly initiated teardown via [`WatchedContainerProcess::teardown`].
+    StoppedByCaller,
+}
+
+fn broadcast_exit_once(
+    tx: &watch::Sender<Option<ContainerProcessExit>>,
+    event: ContainerProcessExit,
+) {
+    tx.send_if_modified(|slot| {
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(event);
+        true
+    });
+}
+
+/// Combined watcher and teardown handle for an interactive `podman run -i`
+/// (or plain child) process, merging [`ProcessWatcher`] and an optional
+/// [`PodmanContainerWatcher`] into a single exit channel.
+pub(crate) struct WatchedContainerProcess {
+    label: &'static str,
+    container_name: Option<String>,
+    process_watcher: Option<ProcessWatcher>,
+    podman_watcher: Option<PodmanContainerWatcher>,
+    exit_tx: Arc<watch::Sender<Option<ContainerProcessExit>>>,
+    exit_rx: watch::Receiver<Option<ContainerProcessExit>>,
+    proc_forward_task: Option<JoinHandle<()>>,
+    podman_forward_task: Option<JoinHandle<()>>,
+}
+
+impl WatchedContainerProcess {
+    /// Wrap a spawned child process (and optional Podman container name) in a
+    /// unified watcher. Call [`Self::start_podman_watcher`] after the startup
+    /// handshake succeeds so `podman wait` does not race container creation.
+    pub(crate) fn spawn(child: Child, container_name: Option<String>, label: &'static str) -> Self {
+        Self::from_watchers(
+            Some(ProcessWatcher::spawn(child)),
+            None,
+            container_name,
+            label,
+        )
+    }
+
+    /// Build a unified watcher from pre-constructed process and/or container
+    /// watchers.
+    pub(crate) fn from_watchers(
+        process_watcher: Option<ProcessWatcher>,
+        podman_watcher: Option<PodmanContainerWatcher>,
+        container_name: Option<String>,
+        label: &'static str,
+    ) -> Self {
+        let (exit_tx, exit_rx) = watch::channel(None);
+        let exit_tx = Arc::new(exit_tx);
+        let proc_forward_task = process_watcher.as_ref().map(|pw| {
+            let mut rx = pw.subscribe();
+            let tx = Arc::clone(&exit_tx);
+            tokio::spawn(async move {
+                let Ok(guard) = rx.wait_for(Option::is_some).await else {
+                    return;
+                };
+                let event = match guard.as_ref() {
+                    Some(ProcessExit::Exited(status)) => ContainerProcessExit::Unexpected {
+                        reason: format_exit_status(label, *status),
+                        from_container_watcher: false,
+                    },
+                    Some(ProcessExit::WaitError(err)) => ContainerProcessExit::Unexpected {
+                        reason: format!("{label} wait error: {err}"),
+                        from_container_watcher: false,
+                    },
+                    Some(ProcessExit::KilledByCaller) | None => {
+                        ContainerProcessExit::StoppedByCaller
+                    }
+                };
+                broadcast_exit_once(&tx, event);
+            })
+        });
+        let mut watched = Self {
+            label,
+            container_name,
+            process_watcher,
+            podman_watcher: None,
+            exit_tx,
+            exit_rx,
+            proc_forward_task,
+            podman_forward_task: None,
+        };
+        if let Some(watcher) = podman_watcher {
+            watched.attach_podman_watcher(watcher);
+        }
+        watched
+    }
+
+    fn attach_podman_watcher(&mut self, watcher: PodmanContainerWatcher) {
+        if let Some(prev) = self.podman_forward_task.take() {
+            prev.abort();
+        }
+        let mut rx = watcher.subscribe();
+        let tx = Arc::clone(&self.exit_tx);
+        let task = tokio::spawn(async move {
+            let Ok(guard) = rx.wait_for(Option::is_some).await else {
+                // Watcher exited (e.g. exhausted podman wait retries); exit
+                // cleanly so process_watcher continues monitoring.
+                return;
+            };
+            let event = match guard.as_ref() {
+                Some(ContainerExit::Stopped { reason }) => ContainerProcessExit::Unexpected {
+                    reason: reason.clone(),
+                    from_container_watcher: true,
+                },
+                Some(ContainerExit::Cancelled) | None => ContainerProcessExit::StoppedByCaller,
+            };
+            broadcast_exit_once(&tx, event);
+        });
+        self.podman_forward_task = Some(task);
+        self.podman_watcher = Some(watcher);
+    }
+
+    /// Start watching the Podman container backing this process.
+    ///
+    /// Must only be called after the startup handshake succeeds so
+    /// `podman wait` does not race container creation.
+    pub(crate) fn start_podman_watcher(&mut self) {
+        let Some(name) = self.container_name.clone() else {
+            return;
+        };
+        if self.podman_watcher.is_some() || !self.is_alive() {
+            return;
+        }
+        match PodmanContainerWatcher::spawn(name.clone()) {
+            Ok(watcher) => self.attach_podman_watcher(watcher),
+            Err(err) => {
+                tracing::warn!(
+                    "Failed to spawn Podman container watcher for {} '{name}': {err:#}",
+                    self.label
+                );
+            }
+        }
+    }
+
+    pub(crate) fn subscribe(&self) -> watch::Receiver<Option<ContainerProcessExit>> {
+        self.exit_rx.clone()
+    }
+
+    pub(crate) fn is_alive(&self) -> bool {
+        if self.exit_rx.borrow().is_some() {
+            return false;
+        }
+        if self
+            .process_watcher
+            .as_ref()
+            .is_some_and(|pw| !pw.is_alive())
+        {
+            return false;
+        }
+        if self
+            .podman_watcher
+            .as_ref()
+            .is_some_and(PodmanContainerWatcher::is_stopped)
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Terminate and reap the underlying child process without cancelling the
+    /// Podman watcher or removing the container.
+    pub(crate) async fn kill_process(&mut self) {
+        if let Some(mut proc_watcher) = self.process_watcher.take() {
+            proc_watcher.kill_and_wait().await;
+        }
+    }
+
+    /// Tear down the watcher, child process, and Podman container in order.
+    ///
+    /// Records [`ContainerProcessExit::StoppedByCaller`] first (preserving any
+    /// already-observed [`ContainerProcessExit::Unexpected`] event) so teardown
+    /// never triggers spurious restart notifications.
+    pub(crate) async fn teardown(mut self, grace: Duration) {
+        broadcast_exit_once(&self.exit_tx, ContainerProcessExit::StoppedByCaller);
+        if let Some(task) = self.podman_forward_task.take() {
+            task.abort();
+        }
+        if let Some(task) = self.proc_forward_task.take() {
+            task.abort();
+        }
+        if let Some(mut podman_watcher) = self.podman_watcher.take() {
+            podman_watcher.cancel().await;
+        }
+        if let Some(mut proc_watcher) = self.process_watcher.take()
+            && (grace.is_zero() || proc_watcher.wait_exit(grace).await.is_err())
+        {
+            proc_watcher.kill_and_wait().await;
+        }
+        if let Some(name) = self.container_name.as_deref() {
+            crate::sandbox::podman::stop_container(name).await;
+        }
+    }
+}
+
+impl Drop for WatchedContainerProcess {
+    fn drop(&mut self) {
+        if let Some(task) = self.podman_forward_task.take() {
+            task.abort();
+        }
+        if let Some(task) = self.proc_forward_task.take() {
+            task.abort();
         }
     }
 }
