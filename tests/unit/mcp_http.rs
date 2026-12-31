@@ -428,6 +428,9 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
             permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
             checkpoints: Some(Arc::clone(&checkpoints)),
             sandbox: Arc::clone(&shared_sandbox),
+            edit_worker: Some(crate::mcp::worker::McpEditWorker::spawn_in_memory(
+                Arc::clone(&primary),
+            )),
             ..Default::default()
         },
     )
@@ -709,6 +712,9 @@ async fn http_mcp_emits_sse_progress_while_waiting_for_approval_and_cancels_on_d
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
+            edit_worker: Some(crate::mcp::worker::McpEditWorker::spawn_in_memory(
+                Arc::clone(&repo),
+            )),
             ..Default::default()
         },
         Duration::from_millis(200),
@@ -876,6 +882,9 @@ async fn http_mcp_enforces_concurrency_limit_body_timeout_and_sse_shutdown() {
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
+            edit_worker: Some(crate::mcp::worker::McpEditWorker::spawn_in_memory(
+                Arc::clone(&repo),
+            )),
             ..Default::default()
         },
         HttpMcpOptions {

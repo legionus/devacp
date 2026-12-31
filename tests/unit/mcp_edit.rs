@@ -4,6 +4,7 @@ use super::*;
 use crate::config::McpAccessMode;
 use crate::mcp::gate::{DenyAllGate, McpApprovalDecision};
 use crate::mcp::tools::{McpToolContext, ToolRegistry};
+use crate::mcp::worker::McpEditWorker;
 use crate::test_support::{ApproveAllGate, CapturingDenyGate, FixedDenyGate, init_git_repo_arc};
 use serde_json::json;
 use std::process::Command;
@@ -52,6 +53,7 @@ async fn readonly_mode_hides_and_rejects_write_tools_and_deny_gate_blocks_edit()
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(DenyAllGate),
+            edit_worker: Some(McpEditWorker::spawn_in_memory(Arc::clone(&repo))),
             ..Default::default()
         },
     ));
@@ -77,6 +79,7 @@ async fn approved_write_edit_and_checkpoint_rollback_work_and_block_escapes() {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
             checkpoints: Some(Arc::clone(&checkpoints)),
+            edit_worker: Some(McpEditWorker::spawn_in_memory(Arc::clone(&repo))),
             ..Default::default()
         },
     ));
@@ -701,6 +704,7 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
+            edit_worker: Some(McpEditWorker::spawn_in_memory(Arc::clone(&repo))),
             sandbox: new_shared_sandbox(Some(ActiveSandbox::new_test_local(
                 "local".into(),
                 sandbox_cfg,
@@ -1160,6 +1164,7 @@ async fn repo_edit_supports_atomic_multi_edit_and_rich_diagnostics() {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
             checkpoints: Some(Arc::clone(&checkpoints)),
+            edit_worker: Some(McpEditWorker::spawn_in_memory(Arc::clone(&repo))),
             ..Default::default()
         },
     ));
@@ -1291,6 +1296,7 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(DenyAllGate),
+            edit_worker: Some(McpEditWorker::spawn_in_memory(Arc::clone(&repo))),
             ..Default::default()
         },
     ));
@@ -1309,6 +1315,7 @@ async fn repo_delete_and_move_enforce_safety_approval_and_checkpoint_rollback() 
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
             checkpoints: Some(Arc::clone(&checkpoints)),
+            edit_worker: Some(McpEditWorker::spawn_in_memory(Arc::clone(&repo))),
             ..Default::default()
         },
     ));
@@ -2084,6 +2091,7 @@ async fn write_blocks_dangling_symlinks_and_toctou_swaps() {
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
+            edit_worker: Some(McpEditWorker::spawn_in_memory(Arc::clone(&repo))),
             ..Default::default()
         },
     ));

@@ -1255,6 +1255,17 @@ impl McpEditWorker {
     }
 
     #[cfg(test)]
+    pub(crate) fn spawn_in_memory(repo: Arc<RepoContext>) -> Arc<Self> {
+        let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+        let (client_r, client_w) = tokio::io::split(client_io);
+        let (server_r, server_w) = tokio::io::split(server_io);
+        tokio::spawn(async move {
+            let _ = run_edit_worker_stdio_io(BufReader::new(server_r), server_w, repo).await;
+        });
+        Arc::new(Self::from_io(BufReader::new(client_r), client_w))
+    }
+
+    #[cfg(test)]
     async fn from_spawner(spawner: WorkerSpawner) -> Result<Arc<Self>> {
         let proc = WorkerProcess::spawn_supervised(
             spawner,

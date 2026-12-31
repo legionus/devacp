@@ -964,6 +964,7 @@ pub(crate) fn apply_prepared_ops_blocking(
     Ok(parts.join(" | "))
 }
 
+#[cfg(test)]
 pub(crate) async fn apply_prepared_write(
     repo: &RepoContext,
     prepared: PreparedWrite,
