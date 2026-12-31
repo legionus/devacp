@@ -423,11 +423,15 @@ async fn http_workflow_reads_primary_and_ref_edits_runs_sandbox_exec_and_rolls_b
         "127.0.0.1:0",
         None,
         McpToolContext {
-            refs,
+            refs: Arc::clone(&refs),
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
             checkpoints: Some(Arc::clone(&checkpoints)),
             sandbox: Arc::clone(&shared_sandbox),
+            worker: Some(crate::mcp::worker::McpRepoWorker::spawn_in_memory(
+                Arc::clone(&primary),
+                Arc::clone(&refs),
+            )),
             edit_worker: Some(crate::mcp::worker::McpEditWorker::spawn_in_memory(
                 Arc::clone(&primary),
             )),
@@ -712,6 +716,10 @@ async fn http_mcp_emits_sse_progress_while_waiting_for_approval_and_cancels_on_d
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ChannelPermissionGate::new(approval_tx)),
+            worker: Some(crate::mcp::worker::McpRepoWorker::spawn_in_memory(
+                Arc::clone(&repo),
+                Arc::new(crate::refs::RefRepoRegistry::default()),
+            )),
             edit_worker: Some(crate::mcp::worker::McpEditWorker::spawn_in_memory(
                 Arc::clone(&repo),
             )),

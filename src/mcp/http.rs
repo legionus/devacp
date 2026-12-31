@@ -81,13 +81,15 @@ impl EmbeddedHttpMcp {
         bind_addr: &str,
         advertise_url: Option<&str>,
     ) -> Result<Self> {
-        Self::start_with_context(
-            Arc::new(repo),
-            bind_addr,
-            advertise_url,
-            McpToolContext::default(),
-        )
-        .await
+        let repo = Arc::new(repo);
+        let tool_ctx = McpToolContext {
+            worker: Some(McpRepoWorker::spawn_in_memory(
+                Arc::clone(&repo),
+                Arc::new(crate::refs::RefRepoRegistry::default()),
+            )),
+            ..Default::default()
+        };
+        Self::start_with_context(repo, bind_addr, advertise_url, tool_ctx).await
     }
 
     pub(crate) async fn start_with_context(

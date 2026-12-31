@@ -4,7 +4,7 @@ use super::*;
 use crate::config::McpAccessMode;
 use crate::mcp::gate::{DenyAllGate, McpApprovalDecision};
 use crate::mcp::tools::{McpToolContext, ToolRegistry};
-use crate::mcp::worker::McpEditWorker;
+use crate::mcp::worker::{McpEditWorker, McpRepoWorker};
 use crate::test_support::{ApproveAllGate, CapturingDenyGate, FixedDenyGate, init_git_repo_arc};
 use serde_json::json;
 use std::process::Command;
@@ -704,6 +704,10 @@ async fn loop_guard_resets_on_repo_edit_and_ignores_sandbox_job_status_polling()
         McpToolContext {
             access_mode: McpAccessMode::Edit,
             permission_gate: Arc::new(ApproveAllGate),
+            worker: Some(McpRepoWorker::spawn_in_memory(
+                Arc::clone(&repo),
+                Arc::new(RefRepoRegistry::default()),
+            )),
             edit_worker: Some(McpEditWorker::spawn_in_memory(Arc::clone(&repo))),
             sandbox: new_shared_sandbox(Some(ActiveSandbox::new_test_local(
                 "local".into(),

@@ -769,6 +769,10 @@ async fn registry_emits_structured_tool_display_events() {
             sandbox_exec_approval_wait: std::time::Duration::from_secs(2),
             sandbox_job_status_wait: std::time::Duration::from_secs(2),
             tool_event_tx: Some(event_tx),
+            worker: Some(crate::mcp::worker::McpRepoWorker::spawn_in_memory(
+                Arc::clone(&repo_arc),
+                Arc::new(crate::refs::RefRepoRegistry::default()),
+            )),
             edit_worker: Some(crate::mcp::worker::McpEditWorker::spawn_in_memory(
                 Arc::clone(&repo_arc),
             )),

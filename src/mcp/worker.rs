@@ -1070,6 +1070,21 @@ impl McpRepoWorker {
     }
 
     #[cfg(test)]
+    pub(crate) fn spawn_in_memory(repo: Arc<RepoContext>, refs: Arc<RefRepoRegistry>) -> Arc<Self> {
+        let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+        let (client_r, client_w) = tokio::io::split(client_io);
+        let (server_r, server_w) = tokio::io::split(server_io);
+        let tool_ctx = McpToolContext {
+            refs,
+            ..Default::default()
+        };
+        tokio::spawn(async move {
+            let _ = run_worker_stdio_io(BufReader::new(server_r), server_w, repo, tool_ctx).await;
+        });
+        Arc::new(Self::from_io(BufReader::new(client_r), client_w))
+    }
+
+    #[cfg(test)]
     async fn from_spawner(spawner: WorkerSpawner, expect_git: bool) -> Result<Arc<Self>> {
         let proc = WorkerProcess::spawn_supervised(
             spawner,

@@ -893,10 +893,15 @@ impl ToolRegistry {
             _ => {}
         }
 
-        if let Some(worker) = self.worker.as_ref()
-            && crate::mcp::worker::is_worker_tool(name)
-            && (name != "skill" || !self.skills.is_empty())
-        {
+        if crate::mcp::worker::is_worker_tool(name) {
+            if name == "skill" && self.skills.is_empty() {
+                return Err(ToolError::UnknownTool(name.to_string()));
+            }
+            let worker = self.worker.as_ref().ok_or_else(|| {
+                ToolError::Execution(format!(
+                    "Isolated MCP read-only worker is required for {name}"
+                ))
+            })?;
             self.call_count.fetch_add(1, Ordering::Relaxed);
             let res = worker.call_tool(name, normalized.clone()).await;
             let res = self.apply_read_only_loop_guard(name, &normalized, res);
@@ -905,7 +910,7 @@ impl ToolRegistry {
 
         let reg = Arc::clone(self);
         let name_owned = name.to_string();
-        tokio::task::spawn_blocking(move || reg.call_tool(&name_owned, normalized))
+        tokio::task::spawn_blocking(move || reg.call_host_sync_tool(&name_owned, normalized))
             .await
             .map_err(|e| ToolError::Execution(format!("Tool execution panicked: {e}")))?
     }
@@ -937,14 +942,51 @@ impl ToolRegistry {
         }
     }
 
-    pub(crate) fn call_tool(&self, name: &str, args: Value) -> Result<String, ToolError> {
-        let normalized_args = if args.is_null() { json!({}) } else { args };
-        let known_skill = !self.skills.is_empty() && name == "skill";
+    fn finish_sync_tool_call(
+        &self,
+        name: &str,
+        args_for_emit: &Value,
+        result: Result<ToolExecOutput, ToolError>,
+    ) -> Result<String, ToolError> {
+        let effect = classify_mcp_call(name, args_for_emit);
+        if result.is_ok() && effect == McpCallEffect::Mutating {
+            self.reset_loop_tracker();
+            return self.emit_result(name, args_for_emit, result);
+        }
+
+        let result = if effect == McpCallEffect::ReadOnly {
+            self.apply_read_only_loop_guard(name, args_for_emit, result)
+        } else {
+            result
+        };
+
+        self.emit_result(name, args_for_emit, result)
+    }
+
+    fn call_host_sync_tool(&self, name: &str, normalized_args: Value) -> Result<String, ToolError> {
         let known_session = self.session_store_enabled().is_some() && name == "session";
         let known_memory = self.memory_ctx_enabled().is_some() && name == "memory";
+        if !known_session && !known_memory {
+            return Err(ToolError::UnknownTool(name.to_string()));
+        }
+        self.call_count.fetch_add(1, Ordering::Relaxed);
+        let args_for_emit = normalized_args.clone();
+        let result = match name {
+            "session" => parse_args(normalized_args).and_then(|p| self.session(p)),
+            "memory" => parse_args(normalized_args).and_then(|p| self.memory(p)),
+            _ => Err(ToolError::UnknownTool(name.to_string())),
+        };
+        self.finish_sync_tool_call(name, &args_for_emit, result)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn call_tool(&self, name: &str, args: Value) -> Result<String, ToolError> {
+        let normalized_args = if args.is_null() { json!({}) } else { args };
+        if matches!(name, "session" | "memory") {
+            return self.call_host_sync_tool(name, normalized_args);
+        }
+        let known_skill = !self.skills.is_empty() && name == "skill";
         if !known_skill
-            && !known_session
-            && !known_memory
             && !matches!(
                 name,
                 "repo_inspect" | "repo_search" | "repo_symbols" | "repo_read" | "repo_git"
@@ -954,25 +996,8 @@ impl ToolRegistry {
         }
         self.call_count.fetch_add(1, Ordering::Relaxed);
         let args_for_emit = normalized_args.clone();
-        let effect = classify_mcp_call(name, &normalized_args);
-        let result = match name {
-            "session" => parse_args(normalized_args).and_then(|p| self.session(p)),
-            "memory" => parse_args(normalized_args).and_then(|p| self.memory(p)),
-            _ => self.call_local_tool_exec(name, normalized_args),
-        };
-
-        if result.is_ok() && effect == McpCallEffect::Mutating {
-            self.reset_loop_tracker();
-            return self.emit_result(name, &args_for_emit, result);
-        }
-
-        let result = if effect == McpCallEffect::ReadOnly {
-            self.apply_read_only_loop_guard(name, &args_for_emit, result)
-        } else {
-            result
-        };
-
-        self.emit_result(name, &args_for_emit, result)
+        let result = self.call_local_tool_exec(name, normalized_args);
+        self.finish_sync_tool_call(name, &args_for_emit, result)
     }
 }
 

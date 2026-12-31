@@ -45,7 +45,15 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    run_mcp_io_with_context(Arc::new(repo), McpToolContext::default(), reader, writer).await
+    let repo = Arc::new(repo);
+    let tool_ctx = McpToolContext {
+        worker: Some(crate::mcp::worker::McpRepoWorker::spawn_in_memory(
+            Arc::clone(&repo),
+            Arc::new(crate::refs::RefRepoRegistry::default()),
+        )),
+        ..Default::default()
+    };
+    run_mcp_io_with_context(repo, tool_ctx, reader, writer).await
 }
 
 pub(crate) async fn run_mcp_io_with_context<R, W>(
