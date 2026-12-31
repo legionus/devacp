@@ -602,6 +602,41 @@ async fn edit_worker_duplex_roundtrip_prepares_approves_checkpoints_and_applies_
 }
 
 #[tokio::test]
+async fn repo_edit_fails_closed_when_edit_worker_is_missing() {
+    use crate::config::McpAccessMode;
+    use crate::test_support::ApproveAllGate;
+
+    let (_dir, repo_arc) = crate::test_support::init_git_repo_arc(&[("src/lib.rs", "ok\n")]);
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo_arc),
+        McpToolContext {
+            access_mode: McpAccessMode::Edit,
+            permission_gate: Arc::new(ApproveAllGate),
+            edit_worker: None,
+            ..Default::default()
+        },
+    ));
+
+    let err = reg
+        .call_tool_async(
+            "repo_edit",
+            json!({ "op": "write", "path": "src/blocked.rs", "content": "nope\n" }),
+        )
+        .await
+        .unwrap_err();
+    match err {
+        ToolError::Execution(msg) => {
+            assert!(
+                msg.contains("edit worker"),
+                "expected edit worker error, got: {msg}"
+            );
+        }
+        other => panic!("expected ToolError::Execution, got {other:?}"),
+    }
+    assert!(!repo_arc.root.join("src/blocked.rs").exists());
+}
+
+#[tokio::test]
 async fn repo_worker_auto_restarts_after_unexpected_exit_and_enforces_restart_budget() {
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::oneshot;
