@@ -637,6 +637,74 @@ async fn repo_edit_fails_closed_when_edit_worker_is_missing() {
 }
 
 #[tokio::test]
+async fn read_only_worker_tools_fail_closed_when_worker_is_missing() {
+    let (_dir, repo_arc) = crate::test_support::init_git_repo_arc(&[("src/lib.rs", "ok\n")]);
+    let reg = Arc::new(ToolRegistry::with_tool_context(
+        Arc::clone(&repo_arc),
+        McpToolContext {
+            worker: None,
+            ..Default::default()
+        },
+    ));
+
+    for (tool, args) in [
+        ("repo_git", json!({ "op": "status" })),
+        ("repo_inspect", json!({ "op": "overview" })),
+        ("repo_search", json!({ "query": "ok" })),
+        ("repo_symbols", json!({ "path": "src/lib.rs" })),
+        ("repo_read", json!({ "items": [{ "path": "src/lib.rs" }] })),
+    ] {
+        let err = reg.call_tool_async(tool, args).await.unwrap_err();
+        match err {
+            ToolError::Execution(msg) => {
+                assert!(
+                    msg.contains("read-only worker"),
+                    "{tool}: expected read-only worker error, got: {msg}"
+                );
+            }
+            other => panic!("{tool}: expected ToolError::Execution, got {other:?}"),
+        }
+    }
+
+    assert!(matches!(
+        reg.call_tool_async("skill", json!({ "name": "audit" }))
+            .await,
+        Err(ToolError::UnknownTool(_))
+    ));
+
+    let skills_root = tempfile::tempdir().unwrap();
+    let skill_dir = skills_root.path().join("audit");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\ndescription: Audit helper\n---\nAudit instructions\n",
+    )
+    .unwrap();
+    let skills = Arc::new(SkillRegistry::discover(Some(skills_root.path())).unwrap());
+    let skill_reg = Arc::new(ToolRegistry::with_tool_context(
+        repo_arc,
+        McpToolContext {
+            skills,
+            worker: None,
+            ..Default::default()
+        },
+    ));
+    let skill_err = skill_reg
+        .call_tool_async("skill", json!({ "name": "audit" }))
+        .await
+        .unwrap_err();
+    match skill_err {
+        ToolError::Execution(msg) => {
+            assert!(
+                msg.contains("read-only worker"),
+                "skill: expected read-only worker error, got: {msg}"
+            );
+        }
+        other => panic!("skill: expected ToolError::Execution, got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn repo_worker_auto_restarts_after_unexpected_exit_and_enforces_restart_budget() {
     use std::sync::atomic::AtomicUsize;
     use tokio::sync::oneshot;
