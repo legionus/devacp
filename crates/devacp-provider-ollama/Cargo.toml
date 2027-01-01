@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Native Ollama ACP v1 provider bridging stdio ACP and HTTP MCP for devacp"
 
 [[bin]]

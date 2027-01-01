@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+keywords = ["acp", "mcp", "tui", "ratatui", "sandbox"]
+categories = ["command-line-utilities", "development-tools"]
 description = "Ratatui TUI client for ACP coding agents with an embedded git-aware MCP repository navigation server"
 default-run = "devacp"
 
@@ -26,14 +29,15 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.96"
 license = "GPL-2.0-or-later"
+repository = "https://github.com/legionus/devacp"
 
 [workspace.dependencies]
-devacp-common = { path = "crates/devacp-common", version = "0.1.0" }
-devacp-mcp-worker = { path = "crates/devacp-mcp-worker", version = "0.1.0" }
+devacp-common = { path = "crates/devacp-common", version = "1.0.0" }
+devacp-mcp-worker = { path = "crates/devacp-mcp-worker", version = "1.0.0" }
 
 [dependencies]
 anyhow = "1"
