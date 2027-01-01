@@ -102,6 +102,8 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
       - name: Download release artifacts
         uses: actions/download-artifact@v7
         with:
@@ -121,9 +123,11 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           gh release create "${TAG}" dist/*.tar.gz dist/SHA256SUMS \
+            --repo "${GH_REPO}" \
             --title "${TAG}" \
             --generate-notes
