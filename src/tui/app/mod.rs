@@ -2517,6 +2517,15 @@ impl AppState {
         self.reset_stream_sanitizers();
     }
 
+    pub(crate) fn restore_input_if_empty(&mut self, prompt: String) {
+        if self.input.is_empty() {
+            self.input = prompt;
+            self.prune_unused_pasted_chunks();
+            self.cursor_chars = self.input.chars().count();
+            self.input_viewport.follow_cursor = true;
+        }
+    }
+
     pub(crate) fn stash_or_restore_prompt(&mut self) -> bool {
         if !self.input.is_empty() {
             let cur = (

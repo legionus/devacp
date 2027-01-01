@@ -534,13 +534,8 @@ pub(crate) async fn handle_runtime_boot_msg(
                 Some(PendingChatAction::ContinueCurrentSession(p)) => p.auto_send_prompt,
                 _ => None,
             };
-            if let Some(prompt) = restore_prompt
-                && app.input.is_empty()
-            {
-                app.input = prompt;
-                app.prune_unused_pasted_chunks();
-                app.cursor_chars = app.input.chars().count();
-                app.input_viewport.follow_cursor = true;
+            if let Some(prompt) = restore_prompt {
+                app.restore_input_if_empty(prompt);
             }
             runtime_mgr.state = RuntimeState::Error {
                 repo_root: msg.repo_root,
@@ -686,6 +681,10 @@ pub(crate) async fn switch_agent_preset(
     };
 
     if target == runtime_mgr.agent_label {
+        if matches!(runtime_mgr.state, RuntimeState::Error { .. }) {
+            reconnect_active_agent(app, runtime_mgr, logger, env, None).await;
+            return;
+        }
         report_agent_switch_msg(app, format!("Already using agent '{target}'."));
         return;
     }

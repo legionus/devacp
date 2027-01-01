@@ -365,15 +365,6 @@ pub(crate) async fn submit_chat_input(
     None
 }
 
-fn restore_input_if_empty(app: &mut AppState, prompt: String) {
-    if app.input.is_empty() {
-        app.input = prompt;
-        app.prune_unused_pasted_chunks();
-        app.cursor_chars = app.input.chars().count();
-        app.input_viewport.follow_cursor = true;
-    }
-}
-
 /// Forward a user prompt directly to the active ACP agent session.
 pub(crate) async fn forward_prompt_to_agent(
     app: &mut AppState,
@@ -390,7 +381,7 @@ pub(crate) async fn forward_prompt_to_agent(
         return;
     }
     if matches!(runtime_mgr.state, RuntimeState::Connecting { .. }) {
-        restore_input_if_empty(app, prompt_text);
+        app.restore_input_if_empty(prompt_text);
         app.items.push(ChatItem::SystemNotice(
             "ACP agent is connecting; please wait.".to_string(),
         ));
@@ -408,7 +399,7 @@ pub(crate) async fn forward_prompt_to_agent(
             .await;
             return;
         }
-        restore_input_if_empty(app, prompt_text);
+        app.restore_input_if_empty(prompt_text);
         app.items.push(ChatItem::SystemNotice(format!(
             "ACP agent is not ready (status: {}).",
             app.agent_status
@@ -416,7 +407,7 @@ pub(crate) async fn forward_prompt_to_agent(
         return;
     }
     if app.session_id.is_empty() {
-        restore_input_if_empty(app, prompt_text);
+        app.restore_input_if_empty(prompt_text);
         app.items.push(ChatItem::SystemNotice(
             "ACP session is still initializing; please wait.".to_string(),
         ));
@@ -428,7 +419,7 @@ pub(crate) async fn forward_prompt_to_agent(
             .primary_key_for(BindContext::Chat, CommandId::Cancel)
             .unwrap_or_else(|| "/quit".to_string());
         if !app.enqueue_prompt(prompt_text.clone()) {
-            restore_input_if_empty(app, prompt_text);
+            app.restore_input_if_empty(prompt_text);
             app.items.push(ChatItem::SystemNotice(format!(
                 "Prompt queue is full (max {}); press {cancel_label} to cancel or Up to edit queued prompt.",
                 crate::tui::app::MAX_QUEUED_PROMPTS

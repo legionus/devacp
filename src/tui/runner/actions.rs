@@ -122,19 +122,56 @@ fn handle_session_create_error(
     retry_action: PendingChatAction,
     app: &mut AppState,
     pending_slot: &mut Option<PendingChatAction>,
-) {
+) -> bool {
     if is_auth_required_error(err) && (!auth_methods.is_empty() || has_terminal_login) {
         *pending_slot = Some(retry_action);
         app.open_auth_dialog(auth_methods, has_terminal_login, None);
         app.items.push(ChatItem::SystemNotice(
             "ACP agent requires authentication.".to_string(),
         ));
+        true
     } else {
         app.items.push(ChatItem::SystemNotice(format!(
             "Failed to create ACP session: {}",
             sanitize_single_line(&err.to_string())
         )));
+        false
     }
+}
+
+enum SessionCreateFail {
+    NewSession {
+        repo: RepoContext,
+        retry_action: PendingChatAction,
+    },
+    RuntimeError {
+        status: String,
+        restore_prompt: Option<String>,
+    },
+}
+
+async fn prompt_agent_selection_for_chat(
+    repo_ctx: RepoContext,
+    pending_action: PendingChatAction,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+    logger: &mut Option<SessionLogger>,
+    delete_agent_session_on_exit: bool,
+) {
+    runtime_mgr
+        .close_active_session_and_shutdown(app, logger, delete_agent_session_on_exit)
+        .await;
+    clear_agent_selection(app, runtime_mgr);
+    app.repo = repo_ctx.clone();
+    runtime_mgr.pending_start_repo = Some(repo_ctx);
+    runtime_mgr.pending_action = Some(pending_action);
+    runtime_mgr.sync_cockpit_status(app).await;
+    app.agent_status = "select agent".to_string();
+    app.items.push(ChatItem::SystemNotice(
+        "Select an ACP agent to start...".to_string(),
+    ));
+    app.flushed_item_count = app.items.len();
+    app.open_agent_picker();
 }
 
 #[derive(Default)]
@@ -416,414 +453,252 @@ async fn run_pending_chat_action_inner(
 
     let workspace_hint = runtime_mgr.isolated_workspace_hint();
     let has_terminal_login = runtime_mgr.has_terminal_login();
-    let RuntimeState::Ready(rt) = &mut runtime_mgr.state else {
-        return None;
-    };
+    let create_outcome: std::result::Result<Option<String>, SessionCreateFail> = 'outcome: {
+        let RuntimeState::Ready(rt) = &mut runtime_mgr.state else {
+            return None;
+        };
 
-    match action {
-        PendingChatAction::NewSession {
-            parent_session_id,
-            replay_context,
-            title,
-        } => {
-            let sess = match rt
-                .client
-                .session_new(&rt.repo, rt.attached_servers.clone())
-                .await
-            {
-                Ok(s) => s,
-                Err(e) => {
-                    handle_session_create_error(
-                        &e,
-                        &rt.init.auth_methods,
-                        has_terminal_login,
-                        PendingChatAction::NewSession {
-                            parent_session_id,
-                            replay_context,
-                            title,
-                        },
-                        app,
-                        &mut runtime_mgr.pending_action,
-                    );
-                    return None;
-                }
-            };
-
-            app.attach_agent_session(
-                rt.repo.clone(),
-                &rt.init,
-                &sess,
-                rt.mcp_label.clone(),
-                rt.mcp_call_count.as_ref().map(Arc::clone),
-            );
-            apply_initial_mode(
-                &rt.client,
-                app,
-                initial_defaults.mode_for_agent(&app.agent_label),
-            )
-            .await;
-            apply_initial_model(
-                &rt.client,
-                app,
-                initial_defaults.model_for_agent(&app.agent_label),
-            )
-            .await;
-
-            app.items.clear();
-            app.clear_plans();
-            app.transcript_cache.invalidate_all();
-            app.pending_replay_context = replay_context;
-            app.pending_workspace_hint = workspace_hint;
-            app.pending_sandbox_notice = None;
-            app.active_parent_session_id = parent_session_id.clone();
-            app.session_title = if title.is_empty() {
-                None
-            } else {
-                Some(title.clone())
-            };
-            app.scroll_offset = 0;
-            app.auto_scroll = true;
-            app.window_start_seq = None;
-
-            if sess_cfg.enabled
-                && let Ok(sid) = generate_session_id()
-            {
-                let params = CreateSessionParams {
-                    id: sid.clone(),
-                    parent_session_id: parent_session_id.clone(),
-                    repo_root: rt.repo.root.to_string_lossy().into_owned(),
-                    repo_name: rt.repo.repo_name(),
-                    git_branch: rt.repo.branch.clone().unwrap_or_default(),
-                    agent: app.agent_label.clone(),
-                    model: app.current_model.clone(),
-                    mode: app.current_mode.clone(),
-                    sandbox: app.sandbox_name.clone().unwrap_or_default(),
-                    acp_session_id: sess.session_id.clone(),
-                    title,
-                    ts: unix_now(),
-                };
-                if let Ok(l) = SessionLogger::create_deferred(store, params) {
-                    app.devacp_session_id = Some(sid);
-                    runtime_mgr.set_active_session_id(app.devacp_session_id.as_deref());
-                    *logger = Some(l);
-                }
-            } else {
-                app.devacp_session_id = None;
-                runtime_mgr.set_active_session_id(None);
-            }
-            if let Some(pid) = &parent_session_id {
-                app.items.push(ChatItem::SystemNotice(format!(
-                    "Branched from session {pid}."
-                )));
-            }
-            app.flushed_item_count = app.items.len();
-            let _ = app.index.refresh(store);
-            None
-        }
-        PendingChatAction::AttachExisting { loaded } => {
-            let same_agent = loaded.last_agent.as_deref() == Some(app.agent_label.as_str());
-            let can_native_attach = !sess_cfg.delete_agent_session_on_exit
-                && !loaded.agent_session_deleted
-                && same_agent;
-
-            let mut load_meta_updates = DrainedAttachEvents::default();
-            let mut native_how: Option<&'static str> = None;
-            let mut attached_sess: Option<SessionInitState> = None;
-
-            if can_native_attach && let Some(ref acp_sid) = loaded.last_acp_session_id {
-                match try_native_attach_acp_session(rt, acp_sid, has_terminal_login).await {
-                    NativeAttachAttempt::Attached(attached) => {
-                        attached_sess = Some(attached.sess);
-                        load_meta_updates = attached.meta;
-                        native_how = Some(attached.how);
-                    }
-                    NativeAttachAttempt::AuthRequired(e) => {
-                        handle_session_create_error(
-                            &e,
-                            &rt.init.auth_methods,
-                            has_terminal_login,
-                            PendingChatAction::AttachExisting { loaded },
-                            app,
-                            &mut runtime_mgr.pending_action,
-                        );
-                        return None;
-                    }
-                    NativeAttachAttempt::Fallback => {}
-                }
-            }
-
-            let sess = match attached_sess {
-                Some(s) => s,
-                None => match rt
+        match action {
+            PendingChatAction::NewSession {
+                parent_session_id,
+                replay_context,
+                title,
+            } => {
+                let sess = match rt
                     .client
                     .session_new(&rt.repo, rt.attached_servers.clone())
                     .await
                 {
                     Ok(s) => s,
                     Err(e) => {
-                        handle_session_create_error(
+                        let handled_auth = handle_session_create_error(
                             &e,
                             &rt.init.auth_methods,
                             has_terminal_login,
-                            PendingChatAction::AttachExisting { loaded },
+                            PendingChatAction::NewSession {
+                                parent_session_id: parent_session_id.clone(),
+                                replay_context: replay_context.clone(),
+                                title: title.clone(),
+                            },
                             app,
                             &mut runtime_mgr.pending_action,
                         );
-                        return None;
+                        if handled_auth {
+                            return None;
+                        }
+                        break 'outcome Err(SessionCreateFail::NewSession {
+                            repo: rt.repo.clone(),
+                            retry_action: PendingChatAction::NewSession {
+                                parent_session_id,
+                                replay_context,
+                                title,
+                            },
+                        });
                     }
-                },
-            };
+                };
 
-            app.attach_agent_session(
-                rt.repo.clone(),
-                &rt.init,
-                &sess,
-                rt.mcp_label.clone(),
-                rt.mcp_call_count.as_ref().map(Arc::clone),
-            );
-            populate_app_from_loaded(app, &loaded);
-            if let Some(ctx) = runtime_mgr.store_ctx.as_ref() {
-                ctx.set_current_session_id(app.devacp_session_id.as_deref());
-            }
-            let agent_exited = apply_drained_attach_meta(app, load_meta_updates);
-            let (restore_mode, restore_model) = if same_agent {
-                (loaded.last_mode.as_deref(), loaded.last_model.as_deref())
-            } else {
-                (initial_defaults.cli_mode.as_deref(), None)
-            };
-            if agent_exited.is_none() {
-                apply_initial_mode(&rt.client, app, restore_mode).await;
-                apply_initial_model(&rt.client, app, restore_model).await;
-            }
+                app.attach_agent_session(
+                    rt.repo.clone(),
+                    &rt.init,
+                    &sess,
+                    rt.mcp_label.clone(),
+                    rt.mcp_call_count.as_ref().map(Arc::clone),
+                );
+                apply_initial_mode(
+                    &rt.client,
+                    app,
+                    initial_defaults.mode_for_agent(&app.agent_label),
+                )
+                .await;
+                apply_initial_model(
+                    &rt.client,
+                    app,
+                    initial_defaults.model_for_agent(&app.agent_label),
+                )
+                .await;
 
-            let resumed_natively = native_how.is_some();
-            let how = if let Some(how_label) = native_how {
-                app.pending_workspace_hint = None;
-                app.pending_sandbox_notice = None;
-                how_label
-            } else {
+                app.items.clear();
+                app.clear_plans();
+                app.transcript_cache.invalidate_all();
+                app.pending_replay_context = replay_context;
                 app.pending_workspace_hint = workspace_hint;
                 app.pending_sandbox_notice = None;
-                app.pending_replay_context =
-                    build_replay_context_from_items(&loaded.items, sess_cfg.max_replay_bytes);
-                if app.pending_replay_context.is_some() {
-                    "context replay on next prompt"
+                app.active_parent_session_id = parent_session_id.clone();
+                app.session_title = if title.is_empty() {
+                    None
                 } else {
-                    "fresh agent context"
-                }
-            };
-            let noun = if loaded.fork_from_seq.is_some()
-                || (loaded.parent_session_id.is_some() && !resumed_natively)
-            {
-                "Branched"
-            } else {
-                "Resumed"
-            };
-            app.items.push(ChatItem::SystemNotice(format!(
-                "{noun} session {} ({}).",
-                loaded.id, how
-            )));
-            app.flushed_item_count = app.items.len();
-
-            if sess_cfg.enabled {
-                let sid = loaded.id.clone();
-                let agent = app.agent_label.clone();
-                let model = app.current_model.clone();
-                let mode = app.current_mode.clone();
-                let sandbox = loaded
-                    .last_sandbox
-                    .as_deref()
-                    .or(app.sandbox_name.as_deref())
-                    .unwrap_or("")
-                    .to_string();
-                let acp_sid = sess.session_id.clone();
-                let git_branch = rt.repo.branch.as_deref().unwrap_or("").to_string();
-                let _ = store
-                    .run_blocking(move |s| {
-                        s.attach_resume_meta(ResumeMetaParams {
-                            session_id: &sid,
-                            agent: &agent,
-                            model: &model,
-                            mode: &mode,
-                            sandbox: &sandbox,
-                            acp_session_id: &acp_sid,
-                            git_branch: &git_branch,
-                        })
-                    })
-                    .await;
-                *logger = SessionLogger::from_existing(store, loaded.id.clone()).ok();
-            }
-
-            if let Some(reason) = agent_exited {
-                crate::tui::runner::events::handle_agent_exited(
-                    reason,
-                    app,
-                    runtime_mgr,
-                    logger,
-                    env,
-                )
-                .await;
-                return None;
-            }
-
-            if let Some(ref sandbox_name) = loaded.last_sandbox {
-                crate::tui::runner::events::switch_sandbox_preset(
-                    Some(sandbox_name),
-                    app,
-                    runtime_mgr,
-                    env.sandboxes,
-                )
-                .await;
-            }
-
-            let _ = app.index.refresh(store);
-            None
-        }
-        PendingChatAction::ContinueCurrentSession(params) => {
-            let is_same_agent_reconnect = params.handoff_from_agent.is_none();
-            let can_native_attach =
-                is_same_agent_reconnect && !sess_cfg.delete_agent_session_on_exit;
-            let mut load_meta_updates = DrainedAttachEvents::default();
-            let mut native_how: Option<&'static str> = None;
-            let mut attached_sess: Option<SessionInitState> = None;
-
-            if can_native_attach && let Some(ref acp_sid) = params.resume_acp_session_id {
-                match try_native_attach_acp_session(rt, acp_sid, has_terminal_login).await {
-                    NativeAttachAttempt::Attached(attached) => {
-                        attached_sess = Some(attached.sess);
-                        load_meta_updates = attached.meta;
-                        native_how = Some(attached.how);
-                    }
-                    NativeAttachAttempt::AuthRequired(e) => {
-                        handle_session_create_error(
-                            &e,
-                            &rt.init.auth_methods,
-                            has_terminal_login,
-                            PendingChatAction::ContinueCurrentSession(params),
-                            app,
-                            &mut runtime_mgr.pending_action,
-                        );
-                        app.flushed_item_count = app.items.len();
-                        return None;
-                    }
-                    NativeAttachAttempt::Fallback => {}
-                }
-            }
-
-            let sess = match attached_sess {
-                Some(s) => s,
-                None => match rt
-                    .client
-                    .session_new(&rt.repo, rt.attached_servers.clone())
-                    .await
-                {
-                    Ok(s) => s,
-                    Err(e) => {
-                        handle_session_create_error(
-                            &e,
-                            &rt.init.auth_methods,
-                            has_terminal_login,
-                            PendingChatAction::ContinueCurrentSession(params),
-                            app,
-                            &mut runtime_mgr.pending_action,
-                        );
-                        app.flushed_item_count = app.items.len();
-                        return None;
-                    }
-                },
-            };
-
-            let crate::tui::runner::ContinueSessionParams {
-                was_persisted,
-                deferred_tags,
-                handoff_from_agent,
-                restore_mode,
-                restore_model,
-                resume_acp_session_id: _,
-                auto_send_prompt,
-            } = *params;
-
-            app.attach_agent_session(
-                rt.repo.clone(),
-                &rt.init,
-                &sess,
-                rt.mcp_label.clone(),
-                rt.mcp_call_count.as_ref().map(Arc::clone),
-            );
-            let agent_exited = apply_drained_attach_meta(app, load_meta_updates);
-            let mode_opt = if is_same_agent_reconnect {
-                restore_mode
-                    .as_deref()
-                    .or_else(|| initial_defaults.mode_for_agent(&app.agent_label))
-            } else {
-                initial_defaults.mode_for_agent(&app.agent_label)
-            };
-            let model_opt = if is_same_agent_reconnect {
-                restore_model
-                    .as_deref()
-                    .or_else(|| initial_defaults.model_for_agent(&app.agent_label))
-            } else {
-                initial_defaults.model_for_agent(&app.agent_label)
-            };
-            if agent_exited.is_none() {
-                apply_initial_mode(&rt.client, app, mode_opt).await;
-                apply_initial_model(&rt.client, app, model_opt).await;
-            }
-
-            if native_how.is_some() {
-                app.pending_replay_context = None;
-                app.pending_workspace_hint = None;
-            } else {
-                let active_turns = app.active_replay_turns();
-                app.pending_replay_context = match handoff_from_agent {
-                    Some(ref from_agent) => {
-                        let repo_for_task = rt.repo.clone();
-                        let (task_brief, key_memories, diff_stat) = store
-                            .run_blocking(move |s| {
-                                let tb = s
-                                    .get_memory(&repo_for_task.root, "task-brief")
-                                    .ok()
-                                    .flatten();
-                                let km = s
-                                    .list_memories(Some(&repo_for_task.root), "")
-                                    .unwrap_or_default();
-                                let ds = repo_for_task.git_diff_stat();
-                                Ok((tb, km, ds))
-                            })
-                            .await
-                            .unwrap_or((None, Vec::new(), None));
-                        let handoff_params = HandoffContextParams {
-                            from_agent,
-                            to_agent: &app.agent_label,
-                            repo_name: &rt.repo.repo_name(),
-                            git_branch: rt.repo.branch.as_deref(),
-                            task_brief: task_brief.as_ref(),
-                            key_memories: &key_memories,
-                            git_diff_stat: diff_stat.as_deref(),
-                            recent_turns: &active_turns,
-                        };
-                        build_handoff_context(&handoff_params, sess_cfg.max_replay_bytes)
-                    }
-                    None => build_replay_context(&active_turns, sess_cfg.max_replay_bytes),
+                    Some(title.clone())
                 };
-                app.pending_workspace_hint = workspace_hint;
-            }
-            app.pending_sandbox_notice = None;
-            app.needs_acp_rebuild = false;
+                app.scroll_offset = 0;
+                app.auto_scroll = true;
+                app.window_start_seq = None;
 
-            if sess_cfg.enabled {
-                if was_persisted && let Some(ref sid) = app.devacp_session_id {
-                    let sid_c = sid.clone();
+                if sess_cfg.enabled
+                    && let Ok(sid) = generate_session_id()
+                {
+                    let params = CreateSessionParams {
+                        id: sid.clone(),
+                        parent_session_id: parent_session_id.clone(),
+                        repo_root: rt.repo.root.to_string_lossy().into_owned(),
+                        repo_name: rt.repo.repo_name(),
+                        git_branch: rt.repo.branch.clone().unwrap_or_default(),
+                        agent: app.agent_label.clone(),
+                        model: app.current_model.clone(),
+                        mode: app.current_mode.clone(),
+                        sandbox: app.sandbox_name.clone().unwrap_or_default(),
+                        acp_session_id: sess.session_id.clone(),
+                        title,
+                        ts: unix_now(),
+                    };
+                    if let Ok(l) = SessionLogger::create_deferred(store, params) {
+                        app.devacp_session_id = Some(sid);
+                        runtime_mgr.set_active_session_id(app.devacp_session_id.as_deref());
+                        *logger = Some(l);
+                    }
+                } else {
+                    app.devacp_session_id = None;
+                    runtime_mgr.set_active_session_id(None);
+                }
+                if let Some(pid) = &parent_session_id {
+                    app.items.push(ChatItem::SystemNotice(format!(
+                        "Branched from session {pid}."
+                    )));
+                }
+                app.flushed_item_count = app.items.len();
+                let _ = app.index.refresh(store);
+                Ok(None)
+            }
+            PendingChatAction::AttachExisting { loaded } => {
+                let same_agent = loaded.last_agent.as_deref() == Some(app.agent_label.as_str());
+                let can_native_attach = !sess_cfg.delete_agent_session_on_exit
+                    && !loaded.agent_session_deleted
+                    && same_agent;
+
+                let mut load_meta_updates = DrainedAttachEvents::default();
+                let mut native_how: Option<&'static str> = None;
+                let mut attached_sess: Option<SessionInitState> = None;
+
+                if can_native_attach && let Some(ref acp_sid) = loaded.last_acp_session_id {
+                    match try_native_attach_acp_session(rt, acp_sid, has_terminal_login).await {
+                        NativeAttachAttempt::Attached(attached) => {
+                            attached_sess = Some(attached.sess);
+                            load_meta_updates = attached.meta;
+                            native_how = Some(attached.how);
+                        }
+                        NativeAttachAttempt::AuthRequired(e) => {
+                            handle_session_create_error(
+                                &e,
+                                &rt.init.auth_methods,
+                                has_terminal_login,
+                                PendingChatAction::AttachExisting { loaded },
+                                app,
+                                &mut runtime_mgr.pending_action,
+                            );
+                            return None;
+                        }
+                        NativeAttachAttempt::Fallback => {}
+                    }
+                }
+
+                let sess = match attached_sess {
+                    Some(s) => s,
+                    None => match rt
+                        .client
+                        .session_new(&rt.repo, rt.attached_servers.clone())
+                        .await
+                    {
+                        Ok(s) => s,
+                        Err(e) => {
+                            let handled_auth = handle_session_create_error(
+                                &e,
+                                &rt.init.auth_methods,
+                                has_terminal_login,
+                                PendingChatAction::AttachExisting { loaded },
+                                app,
+                                &mut runtime_mgr.pending_action,
+                            );
+                            if handled_auth {
+                                return None;
+                            }
+                            break 'outcome Err(SessionCreateFail::RuntimeError {
+                                status: format!(
+                                    "error: {}",
+                                    truncate_chars(&sanitize_single_line(&e.to_string()), 36)
+                                ),
+                                restore_prompt: None,
+                            });
+                        }
+                    },
+                };
+
+                app.attach_agent_session(
+                    rt.repo.clone(),
+                    &rt.init,
+                    &sess,
+                    rt.mcp_label.clone(),
+                    rt.mcp_call_count.as_ref().map(Arc::clone),
+                );
+                populate_app_from_loaded(app, &loaded);
+                if let Some(ctx) = runtime_mgr.store_ctx.as_ref() {
+                    ctx.set_current_session_id(app.devacp_session_id.as_deref());
+                }
+                let agent_exited = apply_drained_attach_meta(app, load_meta_updates);
+                let (restore_mode, restore_model) = if same_agent {
+                    (loaded.last_mode.as_deref(), loaded.last_model.as_deref())
+                } else {
+                    (initial_defaults.cli_mode.as_deref(), None)
+                };
+                if agent_exited.is_none() {
+                    apply_initial_mode(&rt.client, app, restore_mode).await;
+                    apply_initial_model(&rt.client, app, restore_model).await;
+                }
+
+                let resumed_natively = native_how.is_some();
+                let how = if let Some(how_label) = native_how {
+                    app.pending_workspace_hint = None;
+                    app.pending_sandbox_notice = None;
+                    how_label
+                } else {
+                    app.pending_workspace_hint = workspace_hint;
+                    app.pending_sandbox_notice = None;
+                    app.pending_replay_context =
+                        build_replay_context_from_items(&loaded.items, sess_cfg.max_replay_bytes);
+                    if app.pending_replay_context.is_some() {
+                        "context replay on next prompt"
+                    } else {
+                        "fresh agent context"
+                    }
+                };
+                let noun = if loaded.fork_from_seq.is_some()
+                    || (loaded.parent_session_id.is_some() && !resumed_natively)
+                {
+                    "Branched"
+                } else {
+                    "Resumed"
+                };
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "{noun} session {} ({}).",
+                    loaded.id, how
+                )));
+                app.flushed_item_count = app.items.len();
+
+                if sess_cfg.enabled {
+                    let sid = loaded.id.clone();
                     let agent = app.agent_label.clone();
                     let model = app.current_model.clone();
                     let mode = app.current_mode.clone();
-                    let sandbox = app.sandbox_name.as_deref().unwrap_or("").to_string();
+                    let sandbox = loaded
+                        .last_sandbox
+                        .as_deref()
+                        .or(app.sandbox_name.as_deref())
+                        .unwrap_or("")
+                        .to_string();
                     let acp_sid = sess.session_id.clone();
                     let git_branch = rt.repo.branch.as_deref().unwrap_or("").to_string();
                     let _ = store
                         .run_blocking(move |s| {
                             s.attach_resume_meta(ResumeMetaParams {
-                                session_id: &sid_c,
+                                session_id: &sid,
                                 agent: &agent,
                                 model: &model,
                                 mode: &mode,
@@ -833,72 +708,295 @@ async fn run_pending_chat_action_inner(
                             })
                         })
                         .await;
-                    *logger = SessionLogger::from_existing(store, sid.clone()).ok();
-                } else if let Some(sid) = app
-                    .devacp_session_id
-                    .clone()
-                    .or_else(|| generate_session_id().ok())
-                {
-                    let create_params = CreateSessionParams {
-                        id: sid.clone(),
-                        parent_session_id: app.active_parent_session_id.clone(),
-                        repo_root: rt.repo.root.to_string_lossy().into_owned(),
-                        repo_name: rt.repo.repo_name(),
-                        git_branch: rt.repo.branch.clone().unwrap_or_default(),
-                        agent: app.agent_label.clone(),
-                        model: app.current_model.clone(),
-                        mode: app.current_mode.clone(),
-                        sandbox: app.sandbox_name.clone().unwrap_or_default(),
-                        acp_session_id: sess.session_id.clone(),
-                        title: app.session_title.clone().unwrap_or_default(),
-                        ts: unix_now(),
-                    };
-                    if let Ok(mut l) = SessionLogger::create_deferred(store, create_params) {
-                        if !deferred_tags.is_empty() {
-                            let _ = l.modify_tags(&deferred_tags, &[]);
+                    *logger = SessionLogger::from_existing(store, loaded.id.clone()).ok();
+                }
+
+                if let Some(reason) = agent_exited {
+                    crate::tui::runner::events::handle_agent_exited(
+                        reason,
+                        app,
+                        runtime_mgr,
+                        logger,
+                        env,
+                    )
+                    .await;
+                    return None;
+                }
+
+                if let Some(ref sandbox_name) = loaded.last_sandbox {
+                    crate::tui::runner::events::switch_sandbox_preset(
+                        Some(sandbox_name),
+                        app,
+                        runtime_mgr,
+                        env.sandboxes,
+                    )
+                    .await;
+                }
+
+                let _ = app.index.refresh(store);
+                Ok(None)
+            }
+            PendingChatAction::ContinueCurrentSession(params) => {
+                let is_same_agent_reconnect = params.handoff_from_agent.is_none();
+                let can_native_attach =
+                    is_same_agent_reconnect && !sess_cfg.delete_agent_session_on_exit;
+                let mut load_meta_updates = DrainedAttachEvents::default();
+                let mut native_how: Option<&'static str> = None;
+                let mut attached_sess: Option<SessionInitState> = None;
+
+                if can_native_attach && let Some(ref acp_sid) = params.resume_acp_session_id {
+                    match try_native_attach_acp_session(rt, acp_sid, has_terminal_login).await {
+                        NativeAttachAttempt::Attached(attached) => {
+                            attached_sess = Some(attached.sess);
+                            load_meta_updates = attached.meta;
+                            native_how = Some(attached.how);
                         }
-                        app.devacp_session_id = Some(sid);
-                        runtime_mgr.set_active_session_id(app.devacp_session_id.as_deref());
-                        *logger = Some(l);
+                        NativeAttachAttempt::AuthRequired(e) => {
+                            handle_session_create_error(
+                                &e,
+                                &rt.init.auth_methods,
+                                has_terminal_login,
+                                PendingChatAction::ContinueCurrentSession(params),
+                                app,
+                                &mut runtime_mgr.pending_action,
+                            );
+                            app.flushed_item_count = app.items.len();
+                            return None;
+                        }
+                        NativeAttachAttempt::Fallback => {}
                     }
                 }
-            }
 
-            let ctx_desc = if let Some(how) = native_how {
-                how.to_string()
-            } else {
-                match (
-                    app.pending_replay_context.is_some(),
-                    handoff_from_agent.as_deref(),
-                ) {
-                    (true, Some(from)) => format!("structured handoff from {from} on next prompt"),
-                    (true, None) => "context replay on next prompt".to_string(),
-                    (false, _) => "fresh agent context".to_string(),
+                let sess = match attached_sess {
+                    Some(s) => s,
+                    None => match rt
+                        .client
+                        .session_new(&rt.repo, rt.attached_servers.clone())
+                        .await
+                    {
+                        Ok(s) => s,
+                        Err(e) => {
+                            let restore_prompt = params.auto_send_prompt.clone();
+                            let handled_auth = handle_session_create_error(
+                                &e,
+                                &rt.init.auth_methods,
+                                has_terminal_login,
+                                PendingChatAction::ContinueCurrentSession(params),
+                                app,
+                                &mut runtime_mgr.pending_action,
+                            );
+                            app.flushed_item_count = app.items.len();
+                            if handled_auth {
+                                return None;
+                            }
+                            break 'outcome Err(SessionCreateFail::RuntimeError {
+                                status: format!(
+                                    "error: {}",
+                                    truncate_chars(&sanitize_single_line(&e.to_string()), 36)
+                                ),
+                                restore_prompt,
+                            });
+                        }
+                    },
+                };
+
+                let crate::tui::runner::ContinueSessionParams {
+                    was_persisted,
+                    deferred_tags,
+                    handoff_from_agent,
+                    restore_mode,
+                    restore_model,
+                    resume_acp_session_id: _,
+                    auto_send_prompt,
+                } = *params;
+
+                app.attach_agent_session(
+                    rt.repo.clone(),
+                    &rt.init,
+                    &sess,
+                    rt.mcp_label.clone(),
+                    rt.mcp_call_count.as_ref().map(Arc::clone),
+                );
+                let agent_exited = apply_drained_attach_meta(app, load_meta_updates);
+                let mode_opt = if is_same_agent_reconnect {
+                    restore_mode
+                        .as_deref()
+                        .or_else(|| initial_defaults.mode_for_agent(&app.agent_label))
+                } else {
+                    initial_defaults.mode_for_agent(&app.agent_label)
+                };
+                let model_opt = if is_same_agent_reconnect {
+                    restore_model
+                        .as_deref()
+                        .or_else(|| initial_defaults.model_for_agent(&app.agent_label))
+                } else {
+                    initial_defaults.model_for_agent(&app.agent_label)
+                };
+                if agent_exited.is_none() {
+                    apply_initial_mode(&rt.client, app, mode_opt).await;
+                    apply_initial_model(&rt.client, app, model_opt).await;
                 }
-            };
-            let verb = if is_same_agent_reconnect {
-                "Reconnected to"
-            } else {
-                "Switched to"
-            };
-            app.items.push(ChatItem::SystemNotice(format!(
-                "{verb} agent {} ({ctx_desc}).",
-                app.agent_name
-            )));
-            app.flushed_item_count = app.items.len();
-            if let Some(reason) = agent_exited {
-                crate::tui::runner::events::handle_agent_exited(
-                    reason,
-                    app,
-                    runtime_mgr,
-                    logger,
-                    env,
-                )
-                .await;
-                return None;
+
+                if native_how.is_some() {
+                    app.pending_replay_context = None;
+                    app.pending_workspace_hint = None;
+                } else {
+                    let active_turns = app.active_replay_turns();
+                    app.pending_replay_context = match handoff_from_agent {
+                        Some(ref from_agent) => {
+                            let repo_for_task = rt.repo.clone();
+                            let (task_brief, key_memories, diff_stat) = store
+                                .run_blocking(move |s| {
+                                    let tb = s
+                                        .get_memory(&repo_for_task.root, "task-brief")
+                                        .ok()
+                                        .flatten();
+                                    let km = s
+                                        .list_memories(Some(&repo_for_task.root), "")
+                                        .unwrap_or_default();
+                                    let ds = repo_for_task.git_diff_stat();
+                                    Ok((tb, km, ds))
+                                })
+                                .await
+                                .unwrap_or((None, Vec::new(), None));
+                            let handoff_params = HandoffContextParams {
+                                from_agent,
+                                to_agent: &app.agent_label,
+                                repo_name: &rt.repo.repo_name(),
+                                git_branch: rt.repo.branch.as_deref(),
+                                task_brief: task_brief.as_ref(),
+                                key_memories: &key_memories,
+                                git_diff_stat: diff_stat.as_deref(),
+                                recent_turns: &active_turns,
+                            };
+                            build_handoff_context(&handoff_params, sess_cfg.max_replay_bytes)
+                        }
+                        None => build_replay_context(&active_turns, sess_cfg.max_replay_bytes),
+                    };
+                    app.pending_workspace_hint = workspace_hint;
+                }
+                app.pending_sandbox_notice = None;
+                app.needs_acp_rebuild = false;
+
+                if sess_cfg.enabled {
+                    if was_persisted && let Some(ref sid) = app.devacp_session_id {
+                        let sid_c = sid.clone();
+                        let agent = app.agent_label.clone();
+                        let model = app.current_model.clone();
+                        let mode = app.current_mode.clone();
+                        let sandbox = app.sandbox_name.as_deref().unwrap_or("").to_string();
+                        let acp_sid = sess.session_id.clone();
+                        let git_branch = rt.repo.branch.as_deref().unwrap_or("").to_string();
+                        let _ = store
+                            .run_blocking(move |s| {
+                                s.attach_resume_meta(ResumeMetaParams {
+                                    session_id: &sid_c,
+                                    agent: &agent,
+                                    model: &model,
+                                    mode: &mode,
+                                    sandbox: &sandbox,
+                                    acp_session_id: &acp_sid,
+                                    git_branch: &git_branch,
+                                })
+                            })
+                            .await;
+                        *logger = SessionLogger::from_existing(store, sid.clone()).ok();
+                    } else if let Some(sid) = app
+                        .devacp_session_id
+                        .clone()
+                        .or_else(|| generate_session_id().ok())
+                    {
+                        let create_params = CreateSessionParams {
+                            id: sid.clone(),
+                            parent_session_id: app.active_parent_session_id.clone(),
+                            repo_root: rt.repo.root.to_string_lossy().into_owned(),
+                            repo_name: rt.repo.repo_name(),
+                            git_branch: rt.repo.branch.clone().unwrap_or_default(),
+                            agent: app.agent_label.clone(),
+                            model: app.current_model.clone(),
+                            mode: app.current_mode.clone(),
+                            sandbox: app.sandbox_name.clone().unwrap_or_default(),
+                            acp_session_id: sess.session_id.clone(),
+                            title: app.session_title.clone().unwrap_or_default(),
+                            ts: unix_now(),
+                        };
+                        if let Ok(mut l) = SessionLogger::create_deferred(store, create_params) {
+                            if !deferred_tags.is_empty() {
+                                let _ = l.modify_tags(&deferred_tags, &[]);
+                            }
+                            app.devacp_session_id = Some(sid);
+                            runtime_mgr.set_active_session_id(app.devacp_session_id.as_deref());
+                            *logger = Some(l);
+                        }
+                    }
+                }
+
+                let ctx_desc = if let Some(how) = native_how {
+                    how.to_string()
+                } else {
+                    match (
+                        app.pending_replay_context.is_some(),
+                        handoff_from_agent.as_deref(),
+                    ) {
+                        (true, Some(from)) => {
+                            format!("structured handoff from {from} on next prompt")
+                        }
+                        (true, None) => "context replay on next prompt".to_string(),
+                        (false, _) => "fresh agent context".to_string(),
+                    }
+                };
+                let verb = if is_same_agent_reconnect {
+                    "Reconnected to"
+                } else {
+                    "Switched to"
+                };
+                app.items.push(ChatItem::SystemNotice(format!(
+                    "{verb} agent {} ({ctx_desc}).",
+                    app.agent_name
+                )));
+                app.flushed_item_count = app.items.len();
+                if let Some(reason) = agent_exited {
+                    crate::tui::runner::events::handle_agent_exited(
+                        reason,
+                        app,
+                        runtime_mgr,
+                        logger,
+                        env,
+                    )
+                    .await;
+                    return None;
+                }
+                let _ = app.index.refresh(store);
+                Ok(auto_send_prompt)
             }
-            let _ = app.index.refresh(store);
-            auto_send_prompt
+        }
+    };
+    match create_outcome {
+        Ok(prompt) => prompt,
+        Err(SessionCreateFail::NewSession { repo, retry_action }) => {
+            app.devacp_session_id = None;
+            runtime_mgr.set_active_session_id(None);
+            prompt_agent_selection_for_chat(
+                repo,
+                retry_action,
+                app,
+                runtime_mgr,
+                logger,
+                sess_cfg.delete_agent_session_on_exit,
+            )
+            .await;
+            None
+        }
+        Err(SessionCreateFail::RuntimeError {
+            status,
+            restore_prompt,
+        }) => {
+            runtime_mgr.fail_ready_runtime(app, status);
+            if let Some(prompt) = restore_prompt {
+                app.restore_input_if_empty(prompt);
+            }
+            app.flushed_item_count = app.items.len();
+            None
         }
     }
 }
@@ -912,13 +1010,33 @@ pub(crate) async fn start_new_chat_session(
     env: crate::tui::runner::RunnerEnv<'_>,
 ) {
     stop_active_turn_before_session_replace(app, runtime_mgr);
+    crate::tui::runner::events::flush_unlogged_items(app, logger);
+    app.view = AppView::Chat;
+    app.exit_transcript_focus();
+    app.close_minibuffer();
+    app.clear_active_session_state();
+    app.pending_attachments.clear();
+    app.clear_queued_prompts();
+    app.repo = repo_ctx.clone();
+    runtime_mgr.set_active_session_id(None);
     let action = PendingChatAction::NewSession {
         parent_session_id: None,
         replay_context: None,
         title: String::new(),
     };
-    app.view = AppView::Chat;
-    app.read_only = false;
+
+    if !runtime_mgr.has_active_agent() {
+        prompt_agent_selection_for_chat(
+            repo_ctx,
+            action,
+            app,
+            runtime_mgr,
+            logger,
+            env.sess_cfg.delete_agent_session_on_exit,
+        )
+        .await;
+        return;
+    }
 
     if runtime_mgr.ready_for(&repo_ctx.root) {
         run_pending_chat_action(action, app, runtime_mgr, logger, env).await;
@@ -983,10 +1101,16 @@ pub(crate) async fn open_existing_session(
                 apply_agent_selection(&saved_name, *new_preset, app, runtime_mgr);
             }
             SavedAgentResolution::MissingPreset(missing) => {
-                missing_agent_notice = Some(format!(
-                    "Saved session used agent '{missing}', which is not configured; continuing with '{}'.",
-                    app.agent_label
-                ));
+                missing_agent_notice = Some(if runtime_mgr.has_active_agent() {
+                    format!(
+                        "Saved session used agent '{missing}', which is not configured; continuing with '{}'.",
+                        app.agent_label
+                    )
+                } else {
+                    format!(
+                        "Saved session used agent '{missing}', which is not configured; select an agent to continue."
+                    )
+                });
             }
             SavedAgentResolution::KeepCurrent => {}
         }
@@ -1024,10 +1148,23 @@ pub(crate) async fn open_existing_session(
     };
 
     app.read_only = false;
+    let should_pick_agent = runtime_mgr.active_preset().is_none()
+        || (!runtime_mgr.has_active_agent()
+            && loaded.last_agent.as_deref() != Some(runtime_mgr.agent_label.as_str()));
     let action = PendingChatAction::AttachExisting {
         loaded: Box::new(loaded),
     };
-    if runtime_mgr.ready_for(&repo_ctx.root) {
+    if should_pick_agent {
+        prompt_agent_selection_for_chat(
+            repo_ctx,
+            action,
+            app,
+            runtime_mgr,
+            logger,
+            sess_cfg.delete_agent_session_on_exit,
+        )
+        .await;
+    } else if runtime_mgr.ready_for(&repo_ctx.root) {
         run_pending_chat_action(action, app, runtime_mgr, logger, env).await;
     } else {
         app.items.push(ChatItem::SystemNotice(format!(
@@ -1431,15 +1568,11 @@ pub(crate) async fn apply_generic_config_option(
     }
 }
 
-/// Apply the selected agent preset to app and runtime state.
-pub(crate) fn apply_agent_selection(
-    label: &str,
-    preset: AgentPreset,
+fn reset_app_agent_fields(
     app: &mut AppState,
-    runtime_mgr: &mut RuntimeManager,
+    label: &str,
+    msg_format: crate::config::MessageFormat,
 ) {
-    let msg_format = runtime_mgr.effective_message_format(&preset);
-    runtime_mgr.set_active_agent(label.to_string(), preset);
     app.cancel_acp_interactions();
     app.agent_label = label.to_string();
     app.agent_name = sanitize_single_line(label);
@@ -1453,6 +1586,25 @@ pub(crate) fn apply_agent_selection(
     app.reset_quota();
     app.message_format = msg_format;
     app.rebuild_slash_matcher();
+}
+
+/// Apply the selected agent preset to app and runtime state.
+pub(crate) fn apply_agent_selection(
+    label: &str,
+    preset: AgentPreset,
+    app: &mut AppState,
+    runtime_mgr: &mut RuntimeManager,
+) {
+    let msg_format = runtime_mgr.effective_message_format(&preset);
+    runtime_mgr.set_active_agent(label.to_string(), preset);
+    reset_app_agent_fields(app, label, msg_format);
+}
+
+/// Clear the active agent selection from app and runtime state.
+pub(crate) fn clear_agent_selection(app: &mut AppState, runtime_mgr: &mut RuntimeManager) {
+    let msg_format = runtime_mgr.default_message_format();
+    runtime_mgr.clear_active_agent();
+    reset_app_agent_fields(app, "", msg_format);
 }
 
 /// Apply the selected model, logging the change.

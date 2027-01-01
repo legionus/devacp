@@ -257,8 +257,16 @@ impl RuntimeManager {
         preset.message_format.unwrap_or(self.default_message_format)
     }
 
+    pub(crate) fn default_message_format(&self) -> MessageFormat {
+        self.default_message_format
+    }
+
     pub(crate) fn active_preset(&self) -> Option<&AgentPreset> {
         self.preset.as_ref()
+    }
+
+    pub(crate) fn has_active_agent(&self) -> bool {
+        self.preset.is_some() && !matches!(self.state, RuntimeState::Error { .. })
     }
 
     pub(crate) fn allow_auto_restart(&mut self) -> bool {
@@ -281,6 +289,28 @@ impl RuntimeManager {
         if let Some(ctx) = self.store_ctx.as_ref() {
             ctx.set_agent_label(&label);
         }
+    }
+
+    pub(crate) fn clear_active_agent(&mut self) {
+        self.agent_label.clear();
+        self.preset = None;
+        if let Some(ctx) = self.store_ctx.as_ref() {
+            ctx.set_agent_label("");
+        }
+    }
+
+    pub(crate) fn fail_ready_runtime(&mut self, app: &mut AppState, status: String) {
+        self.cancel_active_auth_attempt();
+        let prev = std::mem::replace(&mut self.state, RuntimeState::Idle);
+        if let RuntimeState::Ready(rt) = prev {
+            self.state = RuntimeState::Error {
+                repo_root: rt.repo.root.clone(),
+            };
+            self.spawn_runtime_cleanup(*rt);
+        } else {
+            self.state = prev;
+        }
+        app.detach_agent_runtime(status);
     }
 
     pub(crate) fn set_active_session_id(&self, session_id: Option<&str>) {
