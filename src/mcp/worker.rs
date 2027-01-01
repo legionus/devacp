@@ -28,7 +28,7 @@ use crate::validate::{validate_host_bind_path, validate_safe_token};
 use anyhow::{Context, Result, anyhow};
 pub(crate) use devacp_mcp_worker::protocol::{
     EditWorkerOp, EditWorkerRequest, EditWorkerResponse, WorkerRequest, WorkerResponse,
-    decode_tool_error, is_worker_tool, run_edit_worker_stdio, run_worker_stdio,
+    decode_tool_error, is_worker_tool,
 };
 #[cfg(test)]
 use devacp_mcp_worker::protocol::{run_edit_worker_stdio_io, run_worker_stdio_io};
@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -47,7 +47,10 @@ use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-const WORKER_BINARY_CONTAINER_PATH: &str = "/usr/local/bin/devacp";
+pub(crate) const WORKER_BIN_NAME: &str = "devacp-mcp-worker";
+pub(crate) const WORKER_BIN_ENV: &str = "DEVACP_MCP_WORKER_BIN";
+const WORKER_BINARY_CONTAINER_PATH: &str = "/usr/local/bin/devacp-mcp-worker";
+const DEFAULT_LIBEXEC_DIRS: &[&str] = &["/usr/libexec/devacp", "/usr/lib/devacp"];
 const WORKER_WORKDIR: &str = "/work";
 const WORKER_REFS_ROOT: &str = "/refs";
 const WORKER_SKILLS_DIR: &str = "/skills";
@@ -56,11 +59,74 @@ const WORKER_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 const WORKER_SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 const MAX_WORKER_STDERR_LINES: usize = 32;
 
+/// Locate the standalone `devacp-mcp-worker` binary:
+/// 1. Explicit `DEVACP_MCP_WORKER_BIN` environment variable (errors if missing).
+/// 2. Sibling of the running `devacp` executable.
+/// 3. Compile-time `DEVACP_LIBEXEC_DIR` (if set) or standard `/usr/libexec/devacp` / `/usr/lib/devacp`.
+/// 4. `$PATH`.
+pub(crate) fn resolve_worker_binary() -> Result<PathBuf> {
+    let env_override = std::env::var(WORKER_BIN_ENV).ok();
+    let current_exe = std::env::current_exe().ok();
+    resolve_worker_binary_with(
+        env_override.as_deref(),
+        current_exe.as_deref(),
+        option_env!("DEVACP_LIBEXEC_DIR"),
+        crate::agents::probe::find_in_path,
+    )
+}
+
+fn resolve_worker_binary_with(
+    env_override: Option<&str>,
+    current_exe: Option<&Path>,
+    compiled_libexec: Option<&str>,
+    path_finder: impl Fn(&str) -> Option<PathBuf>,
+) -> Result<PathBuf> {
+    if let Some(raw) = env_override.map(str::trim).filter(|s| !s.is_empty()) {
+        let path = PathBuf::from(raw);
+        if path.is_file() {
+            return Ok(path);
+        }
+        return Err(anyhow!(
+            "{WORKER_BIN_ENV} points to missing file '{}'",
+            path.display()
+        ));
+    }
+
+    if let Some(dir) = current_exe.and_then(Path::parent) {
+        let sibling = dir.join(WORKER_BIN_NAME);
+        if sibling.is_file() {
+            return Ok(sibling);
+        }
+    }
+
+    if let Some(dir) = compiled_libexec.map(str::trim).filter(|s| !s.is_empty()) {
+        let candidate = Path::new(dir).join(WORKER_BIN_NAME);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+
+    for dir in DEFAULT_LIBEXEC_DIRS {
+        let candidate = Path::new(dir).join(WORKER_BIN_NAME);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+
+    if let Some(found) = path_finder(WORKER_BIN_NAME) {
+        return Ok(found);
+    }
+
+    Err(anyhow!(
+        "Cannot locate standalone '{WORKER_BIN_NAME}' binary. Build it with `make build` (or `cargo build -p {WORKER_BIN_NAME} --target <arch>-unknown-linux-musl`) or set {WORKER_BIN_ENV}."
+    ))
+}
+
 /// Parameters for building the isolated Podman worker command line.
 pub(crate) struct WorkerPodmanSpec<'a> {
     pub container_name: &'a str,
     pub image: &'a str,
-    pub host_exe: &'a Path,
+    pub worker_exe: &'a Path,
     pub repo: &'a RepoContext,
     pub refs: &'a RefRepoRegistry,
     pub skills_dir: Option<&'a Path>,
@@ -100,7 +166,7 @@ fn append_common_podman_isolation_args(args: &mut Vec<String>, container_name: &
 pub(crate) fn build_worker_podman_args(spec: &WorkerPodmanSpec<'_>) -> Result<Vec<String>> {
     validate_safe_token(spec.image, "mcp_isolate_image")?;
     validate_safe_token(spec.container_name, "mcp worker container name")?;
-    validate_host_bind_path(spec.host_exe, "devacp binary path")?;
+    validate_host_bind_path(spec.worker_exe, "devacp-mcp-worker binary path")?;
     validate_host_bind_path(&spec.repo.root, "repository root")?;
 
     let mut args = Vec::new();
@@ -125,7 +191,7 @@ pub(crate) fn build_worker_podman_args(spec: &WorkerPodmanSpec<'_>) -> Result<Ve
         "-v".to_string(),
         format!(
             "{}:{WORKER_BINARY_CONTAINER_PATH}:ro",
-            spec.host_exe.display()
+            spec.worker_exe.display()
         ),
         "-v".to_string(),
         format!("{}:{WORKER_WORKDIR}:ro", spec.repo.root.display()),
@@ -170,7 +236,6 @@ pub(crate) fn build_worker_podman_args(spec: &WorkerPodmanSpec<'_>) -> Result<Ve
 
     args.extend([
         WORKER_BINARY_CONTAINER_PATH.to_string(),
-        "mcp-serve".to_string(),
         "--worker".to_string(),
         "--repo".to_string(),
         WORKER_WORKDIR.to_string(),
@@ -195,13 +260,13 @@ pub(crate) fn build_worker_podman_args(spec: &WorkerPodmanSpec<'_>) -> Result<Ve
 pub(crate) struct EditWorkerPodmanSpec<'a> {
     pub container_name: &'a str,
     pub image: &'a str,
-    pub host_exe: &'a Path,
+    pub worker_exe: &'a Path,
     pub repo: &'a RepoContext,
 }
 
 /// Build `podman run ...` arguments for an isolated RW MCP edit-worker container.
 ///
-/// Mounts only the `devacp` binary (`:ro`) and `/work:rw`, with `/work/.git`
+/// Mounts only the `devacp-mcp-worker` binary (`:ro`) and `/work:rw`, with `/work/.git`
 /// masked behind an empty read-only `tmpfs` (or `/dev/null:ro` for linked
 /// worktrees, rejecting symlinked `.git`), no `/tmp` tmpfs, no network, no
 /// `$HOME`, no `/refs`, and no `/skills`.
@@ -210,7 +275,7 @@ pub(crate) fn build_edit_worker_podman_args(
 ) -> Result<Vec<String>> {
     validate_safe_token(spec.image, "mcp_isolate_image")?;
     validate_safe_token(spec.container_name, "mcp edit worker container name")?;
-    validate_host_bind_path(spec.host_exe, "devacp binary path")?;
+    validate_host_bind_path(spec.worker_exe, "devacp-mcp-worker binary path")?;
     validate_host_bind_path(&spec.repo.root, "repository root")?;
 
     let mut args = Vec::new();
@@ -219,7 +284,7 @@ pub(crate) fn build_edit_worker_podman_args(
         "-v".to_string(),
         format!(
             "{}:{WORKER_BINARY_CONTAINER_PATH}:ro",
-            spec.host_exe.display()
+            spec.worker_exe.display()
         ),
         "-v".to_string(),
         format!("{}:{WORKER_WORKDIR}:rw", spec.repo.root.display()),
@@ -232,7 +297,6 @@ pub(crate) fn build_edit_worker_podman_args(
         String::new(),
         spec.image.to_string(),
         WORKER_BINARY_CONTAINER_PATH.to_string(),
-        "mcp-serve".to_string(),
         "--edit-worker".to_string(),
         "--repo".to_string(),
         WORKER_WORKDIR.to_string(),
@@ -1046,8 +1110,7 @@ impl McpRepoWorker {
         refs: &RefRepoRegistry,
         skills_dir: Option<&Path>,
     ) -> Result<Arc<Self>> {
-        let host_exe =
-            std::env::current_exe().context("Cannot resolve current devacp executable path")?;
+        let worker_exe = resolve_worker_binary()?;
         let image_owned = image.to_string();
         let repo_owned = repo.clone();
         let refs_owned = refs.clone();
@@ -1058,7 +1121,7 @@ impl McpRepoWorker {
             let args = build_worker_podman_args(&WorkerPodmanSpec {
                 container_name: &container_name,
                 image: &image_owned,
-                host_exe: &host_exe,
+                worker_exe: &worker_exe,
                 repo: &repo_owned,
                 refs: &refs_owned,
                 skills_dir: skills_owned.as_deref(),
@@ -1202,8 +1265,7 @@ impl McpEditWorker {
     /// Spawn an isolated RW Podman edit-worker container mounting `/work:rw`
     /// with `/work/.git` masked (read-only empty `tmpfs` or `/dev/null:ro`).
     pub(crate) async fn spawn_with_image(image: &str, repo: &RepoContext) -> Result<Arc<Self>> {
-        let host_exe =
-            std::env::current_exe().context("Cannot resolve current devacp executable path")?;
+        let worker_exe = resolve_worker_binary()?;
         let image_owned = image.to_string();
         let repo_owned = repo.clone();
         let spawner: WorkerSpawner = Box::new(move || {
@@ -1211,7 +1273,7 @@ impl McpEditWorker {
             let args = build_edit_worker_podman_args(&EditWorkerPodmanSpec {
                 container_name: &container_name,
                 image: &image_owned,
-                host_exe: &host_exe,
+                worker_exe: &worker_exe,
                 repo: &repo_owned,
             })?;
             LiveWorkerInstance::spawn_podman(container_name, &args, "Podman MCP edit worker")

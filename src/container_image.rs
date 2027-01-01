@@ -25,6 +25,7 @@ pub(crate) const MAX_CONTAINERFILE_BYTES: u64 = 256 * 1024;
 pub(crate) const MAX_BUILD_LOG_LINE_BYTES: usize = 16 * 1024;
 pub(crate) const MCP_WORKER_IMAGE_REPO: &str = "localhost/devacp-mcp-worker";
 pub(crate) const MCP_WORKER_LABEL_KEY: &str = "local.devacp.mcp_worker";
+pub(crate) const DEFAULT_MCP_WORKER_BASE_IMAGE: &str = "docker.io/library/alpine:latest";
 const MCP_WORKER_BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -394,7 +395,8 @@ pub(crate) async fn ensure_cached_podman_image(
 }
 
 /// Resolve either a user-provided `<containerfiles_dir>/Containerfile.mcp-worker`
-/// or render a minimal `Containerfile` with `git` from `cfg`.
+/// or render a minimal Alpine `Containerfile` with `git` for the static
+/// `devacp-mcp-worker` binary.
 pub(crate) fn resolve_mcp_worker_containerfile(
     cfg: &AgentBuildConfig,
     config_dir: Option<&Path>,
@@ -406,13 +408,7 @@ pub(crate) fn resolve_mcp_worker_containerfile(
         return Ok(custom);
     }
 
-    let mut pkgs = BTreeSet::new();
-    pkgs.insert("git".to_string());
-    let install_run = render_install_step(&cfg.install_cmd, &pkgs)?;
-    let content = format!(
-        "FROM {}\n\nENV DEBIAN_FRONTEND=noninteractive\n{install_run}",
-        cfg.base_image
-    );
+    let content = format!("FROM {DEFAULT_MCP_WORKER_BASE_IMAGE}\n\nRUN apk add --no-cache git\n");
     let hash = sha256_hex(content.as_bytes());
     Ok(RenderedContainerfile {
         content,

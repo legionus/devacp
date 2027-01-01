@@ -161,22 +161,6 @@ enum Commands {
         /// Container image (with `git`) used for the isolated MCP worker
         #[arg(long, value_name = "IMAGE")]
         mcp_isolate_image: Option<String>,
-
-        /// Internal mode for the containerized read-only MCP worker process
-        #[arg(long, hide = true)]
-        worker: bool,
-
-        /// Internal mode for the containerized RW MCP edit-worker process
-        #[arg(long, hide = true)]
-        edit_worker: bool,
-
-        /// Internal skills directory path for worker mode
-        #[arg(long, hide = true, value_name = "PATH")]
-        skills_dir: Option<PathBuf>,
-
-        /// Internal host repository path displayed in repo_inspect(overview)
-        #[arg(long, hide = true, value_name = "PATH")]
-        display_root: Option<PathBuf>,
     },
     /// Verify repository discovery, ACP agent handshake, and embedded MCP attachment
     Check {
@@ -579,36 +563,9 @@ pub(crate) async fn run() -> Result<()> {
             refs,
             mcp_access,
             mcp_isolate_image,
-            worker,
-            edit_worker,
-            skills_dir,
-            display_root,
         }) => {
             init_logging(log_file.as_deref(), true)?;
-            if edit_worker {
-                let repo_ctx = Arc::new(RepoContext::discover(repo.as_deref())?);
-                return mcp::worker::run_edit_worker_stdio(repo_ctx).await;
-            }
             let cli_refs = parse_cli_refs(&refs)?;
-            if worker {
-                let ref_registry = Arc::new(RefRepoRegistry::build(
-                    &std::collections::BTreeMap::new(),
-                    &cli_refs,
-                )?);
-                let mut discovered = RepoContext::discover(repo.as_deref())?;
-                discovered.display_root = display_root;
-                let repo_ctx = Arc::new(discovered);
-                let skill_registry = Arc::new(crate::skills::SkillRegistry::discover(
-                    skills_dir.as_deref(),
-                )?);
-                let engine = mcp::tools::WorkerToolEngine::new(
-                    repo_ctx,
-                    ref_registry,
-                    skill_registry,
-                    false,
-                );
-                return mcp::worker::run_worker_stdio(engine).await;
-            }
             let cfg = AppConfig::load(config.as_deref())?;
             let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);
             let repo_ctx = Arc::new(RepoContext::discover(repo.as_deref())?);

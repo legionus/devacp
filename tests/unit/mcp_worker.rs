@@ -31,8 +31,8 @@ fn build_worker_podman_args_enforces_isolation_and_ro_mounts() {
 
     let args = build_worker_podman_args(&WorkerPodmanSpec {
         container_name: "devacp-mcp-test1234",
-        image: "docker.io/library/ubuntu:latest",
-        host_exe: fake_exe.path(),
+        image: "docker.io/library/alpine:latest",
+        worker_exe: fake_exe.path(),
         repo: &repo,
         refs: &refs,
         skills_dir: Some(skills_dir.path()),
@@ -110,8 +110,8 @@ fn build_worker_podman_args_enforces_isolation_and_ro_mounts() {
     let wt_repo = RepoContext::discover(Some(&wt_path)).unwrap();
     let wt_args = build_worker_podman_args(&WorkerPodmanSpec {
         container_name: "devacp-mcp-wt",
-        image: "docker.io/library/ubuntu:latest",
-        host_exe: fake_exe.path(),
+        image: "docker.io/library/alpine:latest",
+        worker_exe: fake_exe.path(),
         repo: &wt_repo,
         refs: &RefRepoRegistry::default(),
         skills_dir: None,
@@ -303,8 +303,8 @@ fn build_edit_worker_podman_args_enforces_rw_work_and_ro_git_protection() {
 
     let args = build_edit_worker_podman_args(&EditWorkerPodmanSpec {
         container_name: "devacp-mcp-edit-test1234",
-        image: "docker.io/library/ubuntu:latest",
-        host_exe: fake_exe.path(),
+        image: "docker.io/library/alpine:latest",
+        worker_exe: fake_exe.path(),
         repo: &repo,
     })
     .unwrap();
@@ -389,7 +389,7 @@ fn build_edit_worker_podman_args_enforces_rw_work_and_ro_git_protection() {
     let wt_args = build_edit_worker_podman_args(&EditWorkerPodmanSpec {
         container_name: "devacp-mcp-edit-wt",
         image: "docker.io/library/ubuntu:latest",
-        host_exe: fake_exe.path(),
+        worker_exe: fake_exe.path(),
         repo: &wt_repo,
     })
     .unwrap();
@@ -424,7 +424,7 @@ fn build_edit_worker_podman_args_enforces_rw_work_and_ro_git_protection() {
         let err = build_edit_worker_podman_args(&EditWorkerPodmanSpec {
             container_name: "devacp-mcp-edit-sym",
             image: "docker.io/library/ubuntu:latest",
-            host_exe: fake_exe.path(),
+            worker_exe: fake_exe.path(),
             repo: &sym_repo,
         })
         .unwrap_err();

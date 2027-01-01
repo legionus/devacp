@@ -7,13 +7,10 @@ fn resolves_default_and_custom_mcp_worker_containerfiles_and_tags() {
     let default_cfg = AgentBuildConfig::default();
     let r_default = resolve_mcp_worker_containerfile(&default_cfg, None).unwrap();
     assert_eq!(r_default.source, ContainerfileSource::Generated);
-    assert!(
-        r_default
-            .content
-            .starts_with(&format!("FROM {}\n", default_cfg.base_image))
+    assert_eq!(
+        r_default.content,
+        format!("FROM {DEFAULT_MCP_WORKER_BASE_IMAGE}\n\nRUN apk add --no-cache git\n")
     );
-    assert!(r_default.content.contains("apt-get"));
-    assert!(r_default.content.contains("git"));
 
     let tag_default = mcp_worker_image_tag(&r_default);
     let tag_default_again = mcp_worker_image_tag(&r_default);
@@ -21,24 +18,15 @@ fn resolves_default_and_custom_mcp_worker_containerfiles_and_tags() {
     assert!(tag_default.starts_with(&format!("{MCP_WORKER_IMAGE_REPO}:")));
     assert_eq!(tag_default.len(), MCP_WORKER_IMAGE_REPO.len() + 1 + 16);
 
-    // Changing base image or install_cmd produces a new deterministic hash tag.
+    // Default generated Containerfile is independent of agent build base_image/install_cmd.
     let fedora_cfg = AgentBuildConfig {
         base_image: "registry.fedoraproject.org/fedora:latest".to_string(),
         install_cmd: "dnf -y install {packages} && dnf clean all".to_string(),
         ..Default::default()
     };
     let r_fedora = resolve_mcp_worker_containerfile(&fedora_cfg, None).unwrap();
-    assert!(
-        r_fedora
-            .content
-            .contains("FROM registry.fedoraproject.org/fedora:latest")
-    );
-    assert!(
-        r_fedora
-            .content
-            .contains("RUN dnf -y install git && dnf clean all")
-    );
-    assert_ne!(mcp_worker_image_tag(&r_fedora), tag_default);
+    assert_eq!(r_fedora.content, r_default.content);
+    assert_eq!(mcp_worker_image_tag(&r_fedora), tag_default);
 
     // Custom Containerfile.mcp-worker overrides generated content.
     let tmp = tempfile::tempdir().unwrap();

@@ -32,12 +32,12 @@ use crate::tool_display::{
     format_mcp_arg_summary,
 };
 use crate::util::truncate_chars;
-#[cfg(test)]
-pub(crate) use devacp_mcp_worker::tools::format;
 pub(crate) use devacp_mcp_worker::tools::{
     RepoGitArgs, RepoInspectArgs, RepoReadArgs, RepoSearchArgs, RepoSymbolsArgs, SkillArgs,
-    ToolError, ToolExecOutput, WorkerToolEngine, parse_args, resolve_public_repo_path,
+    ToolError, ToolExecOutput, parse_args, resolve_public_repo_path,
 };
+#[cfg(test)]
+pub(crate) use devacp_mcp_worker::tools::{WorkerToolEngine, format};
 pub(crate) use git_commit::GitCommitArgs;
 pub(crate) use sandbox::{
     DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT, DEFAULT_SANDBOX_EXEC_RUN_WAIT,
