@@ -2,14 +2,22 @@
 
 //! Read-only repository navigation, search, symbol extraction, and cross-reference tools.
 
-use super::*;
-use crate::mcp::constant_re;
+use super::format::{
+    EMPTY_OUTPUT, MAX_OUTPUT_LINE_CHARS, MAX_TOOL_OUTPUT_BYTES, format_section_header,
+    format_truncation_footer, truncate_long_line, truncate_output_lines,
+};
+use super::worker_engine::{
+    MAX_READ_FILE_BYTES, ToolError, ToolExecOutput, WorkerToolEngine, resolve_public_repo_path,
+};
 use crate::mcp::symbols::{
     SymbolInfo, extract_file_symbols, find_symbols_in_extracted, is_supported_symbol_file,
 };
+use crate::repo::RepoContext;
+use crate::sanitize::sanitize_single_line;
 use crate::tool_display::{
     DisplayTone, MAX_DISPLAY_ROWS, ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
 };
+use crate::util::constant_re;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{
     BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkContextKind, SinkMatch,
@@ -17,7 +25,11 @@ use grep_searcher::{
 use ignore::WalkBuilder;
 use ignore::overrides::OverrideBuilder;
 use regex::Regex;
-use std::collections::HashSet;
+use schemars::JsonSchema;
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -182,8 +194,8 @@ fn default_related_limit() -> usize {
     15
 }
 
-impl ToolRegistry {
-    pub(super) fn repo_inspect(&self, args: RepoInspectArgs) -> Result<ToolExecOutput, ToolError> {
+impl WorkerToolEngine {
+    pub(crate) fn repo_inspect(&self, args: RepoInspectArgs) -> Result<ToolExecOutput, ToolError> {
         match args.op {
             RepoInspectOp::Overview => {
                 let text = self.inspect_overview(args.repo.as_deref())?;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+use super::format::MAX_TOOL_OUTPUT_BYTES;
 use super::*;
 use std::process::Command;
 

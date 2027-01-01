@@ -5,16 +5,19 @@
 
 mod format;
 mod git;
+mod git_commit;
 mod repo;
 mod sandbox;
+mod schema;
 mod skills;
 mod store;
+mod worker_engine;
 
 use format::{
-    EMPTY_OUTPUT, MAX_OUTPUT_LINE_CHARS, MAX_TOOL_OUTPUT_BYTES, compact_schema_json,
-    format_section_header, format_truncation_footer, truncate_long_line, truncate_output_lines,
+    EMPTY_OUTPUT, format_section_header, format_truncation_footer, truncate_output_lines,
     truncate_output_with_flag,
 };
+use schema::compact_schema_json;
 
 use crate::checkpoint::CheckpointManager;
 use crate::config::{McpAccessMode, MemoryConfig};
@@ -34,7 +37,8 @@ use crate::tool_display::{
     format_mcp_arg_summary,
 };
 use crate::util::truncate_chars;
-pub(crate) use git::{GitCommitArgs, RepoGitArgs};
+pub(crate) use git::RepoGitArgs;
+pub(crate) use git_commit::GitCommitArgs;
 pub(crate) use repo::{RepoInspectArgs, RepoReadArgs, RepoSearchArgs, RepoSymbolsArgs};
 pub(crate) use sandbox::{
     DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT, DEFAULT_SANDBOX_EXEC_RUN_WAIT,
@@ -44,8 +48,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 pub(crate) use skills::SkillArgs;
-use std::collections::HashMap;
-use std::fmt::{self, Write as _};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -53,8 +56,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 pub(crate) use store::SessionArgs;
 use store::memory_input_schema;
-
-const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub(crate) use worker_engine::{
+    ToolError, ToolExecOutput, WorkerToolEngine, parse_args, resolve_public_repo_path,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,25 +114,6 @@ pub(crate) struct ToolDescriptor {
     pub input_schema: Value,
     pub annotations: ToolAnnotations,
 }
-
-#[derive(Debug)]
-pub(crate) enum ToolError {
-    UnknownTool(String),
-    InvalidArgs(String),
-    Execution(String),
-}
-
-impl fmt::Display for ToolError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ToolError::UnknownTool(n) => write!(f, "Unknown tool: {n}"),
-            ToolError::InvalidArgs(msg) => write!(f, "Invalid arguments: {msg}"),
-            ToolError::Execution(msg) => write!(f, "{msg}"),
-        }
-    }
-}
-
-impl std::error::Error for ToolError {}
 
 #[derive(Clone)]
 pub(crate) struct McpStoreContext {
@@ -430,30 +415,6 @@ pub(crate) fn canonical_mcp_tool_name(raw: &str) -> Option<&'static str> {
     ALL_MCP_TOOLS.iter().copied().find(|&t| t == normalized)
 }
 
-pub(crate) struct ToolExecOutput {
-    pub text: String,
-    pub display: ToolDisplay,
-    pub status_override: Option<String>,
-    pub job_id: Option<String>,
-    pub is_job_status_poll: bool,
-}
-
-impl ToolExecOutput {
-    pub(super) fn simple(text: String, display: ToolDisplay) -> Self {
-        Self {
-            text,
-            display,
-            status_override: None,
-            job_id: None,
-            is_job_status_poll: false,
-        }
-    }
-
-    pub(super) fn text_only(tool: &str, text: String) -> Self {
-        Self::simple(text, ToolDisplay::minimal(tool))
-    }
-}
-
 pub(crate) struct ToolRegistry {
     repo: Arc<RepoContext>,
     refs: Arc<RefRepoRegistry>,
@@ -633,29 +594,23 @@ impl ToolRegistry {
         })
     }
 
-    fn resolve_read_repo(&self, selector: Option<&str>) -> Result<&RepoContext, ToolError> {
-        let Some(raw) = selector.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok(&self.repo);
-        };
-        if raw.eq_ignore_ascii_case("primary") {
-            return Ok(&self.repo);
-        }
-        self.refs
-            .get(raw)
-            .map(|entry| entry.context().as_ref())
-            .ok_or_else(|| {
-                let available: Vec<&str> = self.refs.iter().map(|(k, _)| k).collect();
-                if available.is_empty() {
-                    ToolError::InvalidArgs(format!(
-                        "Unknown reference repository '{raw}'. No reference repositories are attached"
-                    ))
-                } else {
-                    ToolError::InvalidArgs(format!(
-                        "Unknown reference repository '{raw}'. Available: {}",
-                        available.join(", ")
-                    ))
-                }
-            })
+    #[cfg(test)]
+    fn sandbox_mounts_skills(&self) -> bool {
+        self.sandbox
+            .try_read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|a| a.driver.mounts_skills()))
+            .unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    fn worker_engine(&self) -> WorkerToolEngine {
+        WorkerToolEngine::new(
+            Arc::clone(&self.repo),
+            Arc::clone(&self.refs),
+            Arc::clone(&self.skills),
+            self.sandbox_mounts_skills(),
+        )
     }
 
     fn session_store_enabled(&self) -> Option<&SessionStore> {
@@ -917,29 +872,13 @@ impl ToolRegistry {
 
     /// Execute one of the isolated read-only worker tools locally and return
     /// both text output and structured `ToolDisplay`.
+    #[cfg(test)]
     pub(crate) fn call_local_tool_exec(
         &self,
         name: &str,
         normalized_args: Value,
     ) -> Result<ToolExecOutput, ToolError> {
-        let known_skill = !self.skills.is_empty() && name == "skill";
-        if !known_skill
-            && !matches!(
-                name,
-                "repo_inspect" | "repo_search" | "repo_symbols" | "repo_read" | "repo_git"
-            )
-        {
-            return Err(ToolError::UnknownTool(name.to_string()));
-        }
-        match name {
-            "repo_inspect" => parse_args(normalized_args).and_then(|p| self.repo_inspect(p)),
-            "repo_search" => parse_args(normalized_args).and_then(|p| self.repo_search(p)),
-            "repo_symbols" => parse_args(normalized_args).and_then(|p| self.repo_symbols(p)),
-            "repo_read" => parse_args(normalized_args).and_then(|p| self.repo_read(p)),
-            "repo_git" => parse_args(normalized_args).and_then(|p| self.repo_git(p)),
-            "skill" => parse_args(normalized_args).and_then(|p| self.skill(p)),
-            _ => Err(ToolError::UnknownTool(name.to_string())),
-        }
+        self.worker_engine().call_tool(name, normalized_args)
     }
 
     fn finish_sync_tool_call(
@@ -999,30 +938,6 @@ impl ToolRegistry {
         let result = self.call_local_tool_exec(name, normalized_args);
         self.finish_sync_tool_call(name, &args_for_emit, result)
     }
-}
-
-pub(crate) fn resolve_public_repo_path(
-    repo: &RepoContext,
-    raw: &str,
-) -> Result<PathBuf, ToolError> {
-    let resolved = repo
-        .resolve_safe_path(raw)
-        .map_err(|e| ToolError::Execution(e.to_string()))?;
-    if repo.is_git_internal_path(&resolved) {
-        return Err(ToolError::Execution(
-            "Access to .git internals is not permitted".to_string(),
-        ));
-    }
-    if repo.is_forbidden_repo_path(&resolved) {
-        return Err(ToolError::Execution(
-            "Access to sensitive directory (.ssh/.gnupg) is not permitted".to_string(),
-        ));
-    }
-    Ok(resolved)
-}
-
-pub(crate) fn parse_args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, ToolError> {
-    serde_json::from_value(value).map_err(|e| ToolError::InvalidArgs(e.to_string()))
 }
 
 #[cfg(test)]

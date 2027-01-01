@@ -120,22 +120,11 @@ fn sandbox_path_list_files_and_read_file_enforce_containment_and_limits() {
     let reg = SkillRegistry::discover(Some(&root)).unwrap();
 
     assert_eq!(
-        reg.sandbox_path_for("lint", Some(SandboxDriverKind::Podman)),
+        reg.sandbox_path_for("lint", true),
         Some("/skills/lint".to_string())
     );
-    assert_eq!(
-        reg.sandbox_path_for("lint", Some(SandboxDriverKind::Qemu)),
-        Some("/skills/lint".to_string())
-    );
-    assert_eq!(
-        reg.sandbox_path_for("lint", Some(SandboxDriverKind::Ssh)),
-        None
-    );
-    assert_eq!(reg.sandbox_path_for("lint", None), None);
-    assert_eq!(
-        reg.sandbox_path_for("unknown", Some(SandboxDriverKind::Podman)),
-        None
-    );
+    assert_eq!(reg.sandbox_path_for("lint", false), None);
+    assert_eq!(reg.sandbox_path_for("unknown", true), None);
 
     let files = reg.list_skill_files("lint").unwrap();
     assert_eq!(
@@ -191,50 +180,35 @@ fn expand_slash_prompt_wraps_skill_md_and_handles_drivers_and_non_skills() {
     let reg = SkillRegistry::discover(Some(&root)).unwrap();
 
     // Bare /skill invocation.
-    let podman = reg
-        .expand_slash_prompt("/audit", Some(SandboxDriverKind::Podman))
-        .unwrap()
-        .unwrap();
+    let podman = reg.expand_slash_prompt("/audit", true).unwrap().unwrap();
     assert!(podman.starts_with("<skill name=\"audit\" sandbox_path=\"/skills/audit\">\n"));
     assert!(podman.contains("Check scripts/audit.sh\n</skill>\n\n"));
     assert!(podman.ends_with("Follow the instructions in the <skill> block above."));
 
     // With trailing multiline args across drivers.
     let qemu = reg
-        .expand_slash_prompt(
-            "  /audit focus on auth\nline 2",
-            Some(SandboxDriverKind::Qemu),
-        )
+        .expand_slash_prompt("  /audit focus on auth\nline 2", true)
         .unwrap()
         .unwrap();
     assert!(qemu.contains("sandbox_path=\"/skills/audit\""));
     assert!(qemu.ends_with("</skill>\n\nfocus on auth\nline 2"));
 
     let ssh = reg
-        .expand_slash_prompt("/audit run", Some(SandboxDriverKind::Ssh))
+        .expand_slash_prompt("/audit run", false)
         .unwrap()
         .unwrap();
     assert!(ssh.starts_with("<skill name=\"audit\">\n"));
 
     let none_drv = reg
-        .expand_slash_prompt("/audit run", None)
+        .expand_slash_prompt("/audit run", false)
         .unwrap()
         .unwrap();
     assert!(none_drv.starts_with("<skill name=\"audit\">\n"));
 
     // Non-skill slash commands and plain prompts pass through unchanged.
-    assert!(
-        reg.expand_slash_prompt("/unknown arg", Some(SandboxDriverKind::Podman))
-            .is_none()
-    );
-    assert!(
-        reg.expand_slash_prompt("hello /audit", Some(SandboxDriverKind::Podman))
-            .is_none()
-    );
-    assert!(
-        reg.expand_slash_prompt("/", Some(SandboxDriverKind::Podman))
-            .is_none()
-    );
+    assert!(reg.expand_slash_prompt("/unknown arg", true).is_none());
+    assert!(reg.expand_slash_prompt("hello /audit", true).is_none());
+    assert!(reg.expand_slash_prompt("/", true).is_none());
 }
 
 #[cfg(unix)]

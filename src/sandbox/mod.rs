@@ -312,6 +312,10 @@ impl SandboxDriverKind {
             Self::Qemu => "qemu",
         }
     }
+
+    pub(crate) const fn mounts_skills(self) -> bool {
+        matches!(self, Self::Podman | Self::Qemu)
+    }
 }
 
 /// Execution identity for sandbox `prepare` steps, `sandbox_exec`, and interactive shells.

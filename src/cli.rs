@@ -601,13 +601,13 @@ pub(crate) async fn run() -> Result<()> {
                 let skill_registry = Arc::new(crate::skills::SkillRegistry::discover(
                     skills_dir.as_deref(),
                 )?);
-                let tool_ctx = McpToolContext {
-                    refs: ref_registry,
-                    skills: skill_registry,
-                    access_mode: McpAccessMode::ReadOnly,
-                    ..Default::default()
-                };
-                return mcp::worker::run_worker_stdio(repo_ctx, tool_ctx).await;
+                let engine = mcp::tools::WorkerToolEngine::new(
+                    repo_ctx,
+                    ref_registry,
+                    skill_registry,
+                    false,
+                );
+                return mcp::worker::run_worker_stdio(engine).await;
             }
             let cfg = AppConfig::load(config.as_deref())?;
             let ref_registry = Arc::new(RefRepoRegistry::build(&cfg.refs, &cli_refs)?);

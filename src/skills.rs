@@ -3,7 +3,6 @@
 //! Validated discovery and metadata parsing for Agent Skills in `skills_dir`.
 
 use crate::repo::{RepoContext, is_forbidden_component};
-use crate::sandbox::SandboxDriverKind;
 use crate::sanitize::sanitize_single_line;
 use crate::util::truncate_chars;
 use crate::validate::{
@@ -180,15 +179,10 @@ impl SkillRegistry {
     pub(crate) fn sandbox_path_for(
         &self,
         name: &str,
-        driver: Option<SandboxDriverKind>,
+        sandbox_mounts_skills: bool,
     ) -> Option<String> {
         let entry = self.get(name)?;
-        match driver {
-            Some(SandboxDriverKind::Podman | SandboxDriverKind::Qemu) => {
-                Some(format!("{SANDBOX_SKILLS_MOUNT}/{}", entry.name))
-            }
-            Some(SandboxDriverKind::Ssh) | None => None,
-        }
+        sandbox_mounts_skills.then(|| format!("{SANDBOX_SKILLS_MOUNT}/{}", entry.name))
     }
 
     /// List auxiliary files inside skill `name` (excluding `SKILL.md`), bounded
@@ -310,7 +304,7 @@ impl SkillRegistry {
     pub(crate) fn expand_slash_prompt(
         &self,
         raw_prompt: &str,
-        sandbox_driver: Option<SandboxDriverKind>,
+        sandbox_mounts_skills: bool,
     ) -> Option<Result<String>> {
         let trimmed = raw_prompt.trim_start();
         let after_slash = trimmed.strip_prefix('/')?;
@@ -328,7 +322,7 @@ impl SkillRegistry {
             .read_skill_file(name, None)
             .map(|(_, content, truncated)| {
                 let sandbox_attr = self
-                    .sandbox_path_for(name, sandbox_driver)
+                    .sandbox_path_for(name, sandbox_mounts_skills)
                     .map(|p| format!(" sandbox_path=\"{p}\""))
                     .unwrap_or_default();
                 let mut out = format!("<skill name=\"{name}\"{sandbox_attr}>\n{content}");

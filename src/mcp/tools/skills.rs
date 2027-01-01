@@ -2,8 +2,11 @@
 
 //! Read-only MCP tool exposing configured `devacp` skills (`skill`).
 
-use super::*;
-use crate::sandbox::SandboxDriverKind;
+use super::format::format_truncation_footer;
+use super::worker_engine::{ToolError, ToolExecOutput, WorkerToolEngine};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use std::fmt::Write as _;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub(crate) struct SkillArgs {
@@ -15,15 +18,8 @@ pub(crate) struct SkillArgs {
     pub path: Option<String>,
 }
 
-impl ToolRegistry {
-    fn active_sandbox_driver(&self) -> Option<SandboxDriverKind> {
-        self.sandbox
-            .try_read()
-            .ok()
-            .and_then(|g| g.as_ref().map(|a| a.driver))
-    }
-
-    pub(super) fn skill(&self, args: SkillArgs) -> Result<ToolExecOutput, ToolError> {
+impl WorkerToolEngine {
+    pub(crate) fn skill(&self, args: SkillArgs) -> Result<ToolExecOutput, ToolError> {
         let name_opt = args
             .name
             .as_deref()
@@ -44,7 +40,6 @@ impl ToolRegistry {
     }
 
     fn skill_list(&self) -> Result<String, ToolError> {
-        let driver = self.active_sandbox_driver();
         let mut out = format!("skills={}\n", self.skills.len());
         for (name, entry) in self.skills.iter() {
             let mut line = if entry.description.is_empty() {
@@ -52,7 +47,10 @@ impl ToolRegistry {
             } else {
                 format!("- {name}: {}", entry.description)
             };
-            if let Some(sb_path) = self.skills.sandbox_path_for(name, driver) {
+            if let Some(sb_path) = self
+                .skills
+                .sandbox_path_for(name, self.sandbox_mounts_skills)
+            {
                 let _ = write!(line, " | sandbox_path={sb_path}");
             }
             if let Ok(files) = self.skills.list_skill_files(name)
@@ -71,8 +69,10 @@ impl ToolRegistry {
             .skills
             .read_skill_file(name, path)
             .map_err(|e| ToolError::Execution(e.to_string()))?;
-        let driver = self.active_sandbox_driver();
-        let mut out = match self.skills.sandbox_path_for(name, driver) {
+        let mut out = match self
+            .skills
+            .sandbox_path_for(name, self.sandbox_mounts_skills)
+        {
             Some(sb_path) => format!("skill={name} | file={rel_path} | sandbox_path={sb_path}\n\n"),
             None => format!("skill={name} | file={rel_path}\n\n"),
         };

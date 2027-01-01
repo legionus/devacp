@@ -3,7 +3,8 @@
 //! Approval-gated repository edit tools and asynchronous sandbox execution jobs.
 
 use super::*;
-use crate::mcp::edit::{PreparedFileOp, attach_checkpoint_footer, create_edit_checkpoint};
+use crate::mcp::edit::PreparedFileOp;
+use crate::mcp::edit_host::{attach_checkpoint_footer, create_edit_checkpoint};
 use crate::mcp::gate::{
     McpApprovalDecision, McpApprovalRequest, McpApprovalTarget, format_argv_inline,
 };

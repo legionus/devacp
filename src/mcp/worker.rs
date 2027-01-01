@@ -19,7 +19,7 @@ use crate::lifecycle::{
 use crate::mcp::edit::{
     PreparedFileOp, PreparedWrite, RepoEditArgs, apply_prepared_ops_blocking, prepare_repo_edit,
 };
-use crate::mcp::tools::{McpToolContext, ToolError, ToolExecOutput, ToolRegistry, parse_args};
+use crate::mcp::tools::{ToolError, ToolExecOutput, WorkerToolEngine, parse_args};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
@@ -1074,12 +1074,14 @@ impl McpRepoWorker {
         let (client_io, server_io) = tokio::io::duplex(256 * 1024);
         let (client_r, client_w) = tokio::io::split(client_io);
         let (server_r, server_w) = tokio::io::split(server_io);
-        let tool_ctx = McpToolContext {
+        let engine = WorkerToolEngine::new(
+            repo,
             refs,
-            ..Default::default()
-        };
+            Arc::new(crate::skills::SkillRegistry::default()),
+            false,
+        );
         tokio::spawn(async move {
-            let _ = run_worker_stdio_io(BufReader::new(server_r), server_w, repo, tool_ctx).await;
+            let _ = run_worker_stdio_io(BufReader::new(server_r), server_w, engine).await;
         });
         Arc::new(Self::from_io(BufReader::new(client_r), client_w))
     }
@@ -1399,29 +1401,25 @@ impl McpEditWorker {
 }
 
 /// Run the isolated read-only MCP worker loop over process stdin/stdout.
-pub(crate) async fn run_worker_stdio(
-    repo: Arc<RepoContext>,
-    tool_ctx: McpToolContext,
-) -> Result<()> {
+pub(crate) async fn run_worker_stdio(engine: WorkerToolEngine) -> Result<()> {
     let stdin = BufReader::new(tokio::io::stdin());
     let stdout = tokio::io::stdout();
-    run_worker_stdio_io(stdin, stdout, repo, tool_ctx).await
+    run_worker_stdio_io(stdin, stdout, engine).await
 }
 
 /// Run the isolated read-only MCP worker loop over arbitrary async streams.
 pub(crate) async fn run_worker_stdio_io<R, W>(
     mut reader: R,
     mut writer: W,
-    repo: Arc<RepoContext>,
-    tool_ctx: McpToolContext,
+    engine: WorkerToolEngine,
 ) -> Result<()>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let repo_is_git = repo.is_git;
-    let repo_root = repo.root.clone();
-    let registry = Arc::new(ToolRegistry::with_tool_context(repo, tool_ctx));
+    let repo_is_git = engine.repo.is_git;
+    let repo_root = engine.repo.root.clone();
+    let engine = Arc::new(engine);
     loop {
         let line = match read_bounded_line(&mut reader, MAX_LINE_BYTES).await {
             Ok(Some(l)) => l,
@@ -1498,17 +1496,16 @@ where
                 message: Some(req.name),
             }
         } else {
-            let reg = Arc::clone(&registry);
+            let eng = Arc::clone(&engine);
             let tool_name = req.name;
             let args = req.args;
-            let res =
-                tokio::task::spawn_blocking(move || reg.call_local_tool_exec(&tool_name, args))
-                    .await
-                    .unwrap_or_else(|e| {
-                        Err(ToolError::Execution(format!(
-                            "Worker tool task panicked: {e}"
-                        )))
-                    });
+            let res = tokio::task::spawn_blocking(move || eng.call_tool(&tool_name, args))
+                .await
+                .unwrap_or_else(|e| {
+                    Err(ToolError::Execution(format!(
+                        "Worker tool task panicked: {e}"
+                    )))
+                });
             match res {
                 Ok(exec) => WorkerResponse {
                     id: req.id,

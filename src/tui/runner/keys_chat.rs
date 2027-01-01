@@ -448,10 +448,13 @@ pub(crate) async fn forward_prompt_to_agent(
     let client = Arc::clone(&rt.client);
     let prompt_caps = rt.init.agent_capabilities.prompt.clone();
 
-    let sandbox_driver = runtime_mgr.sandbox_cfg.as_ref().map(|(_, c)| c.driver);
+    let sandbox_mounts_skills = runtime_mgr
+        .sandbox_cfg
+        .as_ref()
+        .is_some_and(|(_, c)| c.driver.mounts_skills());
     let expanded_skill_prompt = match runtime_mgr
         .skills
-        .expand_slash_prompt(&prompt_text, sandbox_driver)
+        .expand_slash_prompt(&prompt_text, sandbox_mounts_skills)
     {
         Some(Ok(expanded)) => Some(expanded),
         Some(Err(err)) => {

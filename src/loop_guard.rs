@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::util::sha256_hex;
+use crate::util::{canonicalize_json, sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
 pub(crate) const LOOP_WARN_PREFIX: &str = "Note (loop guard):";
 pub(crate) const LOOP_ERROR_PREFIX: &str = "Loop detected:";
@@ -211,20 +211,6 @@ pub(crate) fn fingerprint_input(tool_name: &str, args: &Value) -> String {
     let canonical = canonicalize_json(args);
     let serialized = serde_json::to_string(&canonical).unwrap_or_default();
     sha256_hex(format!("{tool_name}\0{serialized}").as_bytes())
-}
-
-pub(crate) fn canonicalize_json(val: &Value) -> Value {
-    match val {
-        Value::Object(map) => {
-            let sorted: BTreeMap<String, Value> = map
-                .iter()
-                .map(|(k, v)| (k.clone(), canonicalize_json(v)))
-                .collect();
-            Value::Object(sorted.into_iter().collect())
-        }
-        Value::Array(arr) => Value::Array(arr.iter().map(canonicalize_json).collect()),
-        other => other.clone(),
-    }
 }
 
 #[cfg(test)]

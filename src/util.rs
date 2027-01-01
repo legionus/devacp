@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use anyhow::{Result, anyhow};
+use regex::Regex;
+use serde_json::Value;
 use sha2::Digest;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::Hash;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -428,6 +430,35 @@ impl<K: Eq + Hash + Clone> BoundedFifoSet<K> {
 
     pub(crate) fn clear(&mut self) {
         self.inner.clear();
+    }
+}
+
+/// Compile a regular expression from a compile-time-constant pattern.
+///
+/// Callers must pass literal patterns only: `Regex::new` cannot fail for a
+/// valid constant pattern, and a failure would be a programming error rather
+/// than runtime data.
+pub(crate) fn constant_re(pattern: &'static str) -> Regex {
+    #[expect(
+        clippy::expect_used,
+        reason = "callers pass compile-time constant regex literals"
+    )]
+    Regex::new(pattern).expect("compile-time constant regex must be valid")
+}
+
+/// Recursively sort JSON object keys so semantically identical values produce
+/// identical serialized representations.
+pub(crate) fn canonicalize_json(val: &Value) -> Value {
+    match val {
+        Value::Object(map) => {
+            let sorted: BTreeMap<String, Value> = map
+                .iter()
+                .map(|(k, v)| (k.clone(), canonicalize_json(v)))
+                .collect();
+            Value::Object(sorted.into_iter().collect())
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(canonicalize_json).collect()),
+        other => other.clone(),
     }
 }
 

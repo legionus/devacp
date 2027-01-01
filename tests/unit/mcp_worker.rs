@@ -151,11 +151,13 @@ async fn worker_duplex_roundtrip_proxies_tools_and_enforces_boundaries() {
     let worker_repo = Arc::new(repo.clone());
     let worker_skills = Arc::clone(&skills);
     let server_task = tokio::spawn(async move {
-        let tool_ctx = McpToolContext {
-            skills: worker_skills,
-            ..Default::default()
-        };
-        run_worker_stdio_io(BufReader::new(server_r), server_w, worker_repo, tool_ctx)
+        let engine = WorkerToolEngine::new(
+            worker_repo,
+            Arc::new(RefRepoRegistry::default()),
+            worker_skills,
+            false,
+        );
+        run_worker_stdio_io(BufReader::new(server_r), server_w, engine)
             .await
             .unwrap();
     });
@@ -248,14 +250,15 @@ async fn worker_ping_checked_reports_git_error_when_expecting_git_repo() {
     let (client_r, client_w) = tokio::io::split(client_io);
     let (server_r, server_w) = tokio::io::split(server_io);
     let server_task = tokio::spawn(async move {
-        run_worker_stdio_io(
-            BufReader::new(server_r),
-            server_w,
+        let engine = WorkerToolEngine::new(
             Arc::new(git_repo),
-            McpToolContext::default(),
-        )
-        .await
-        .unwrap();
+            Arc::new(RefRepoRegistry::default()),
+            Arc::new(SkillRegistry::default()),
+            false,
+        );
+        run_worker_stdio_io(BufReader::new(server_r), server_w, engine)
+            .await
+            .unwrap();
     });
     let worker = McpRepoWorker::from_io(BufReader::new(client_r), client_w);
     worker.ping_checked(true).await.unwrap();
@@ -269,14 +272,15 @@ async fn worker_ping_checked_reports_git_error_when_expecting_git_repo() {
     let (client_r2, client_w2) = tokio::io::split(client_io2);
     let (server_r2, server_w2) = tokio::io::split(server_io2);
     let server_task2 = tokio::spawn(async move {
-        run_worker_stdio_io(
-            BufReader::new(server_r2),
-            server_w2,
+        let engine = WorkerToolEngine::new(
             Arc::new(non_git_repo),
-            McpToolContext::default(),
-        )
-        .await
-        .unwrap();
+            Arc::new(RefRepoRegistry::default()),
+            Arc::new(SkillRegistry::default()),
+            false,
+        );
+        run_worker_stdio_io(BufReader::new(server_r2), server_w2, engine)
+            .await
+            .unwrap();
     });
     let worker2 = McpRepoWorker::from_io(BufReader::new(client_r2), client_w2);
     let err = worker2.ping_checked(true).await.unwrap_err();

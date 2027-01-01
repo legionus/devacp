@@ -3,9 +3,8 @@
 //! Structured tool-call display payloads emitted directly by `ToolRegistry` and
 //! rendered uniformly by the TUI without reverse-parsing LLM text.
 
-use crate::loop_guard::canonicalize_json;
 use crate::sanitize::{sanitize_single_line, sanitize_terminal_text};
-use crate::util::{sha256_hex, truncate_chars};
+use crate::util::{canonicalize_json, sha256_hex, truncate_chars};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

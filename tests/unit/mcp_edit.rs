@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use super::*;
+use crate::checkpoint::CheckpointManager;
 use crate::config::McpAccessMode;
+use crate::mcp::edit_host::apply_prepared_write;
 use crate::mcp::gate::{DenyAllGate, McpApprovalDecision};
 use crate::mcp::tools::{McpToolContext, ToolRegistry};
 use crate::mcp::worker::{McpEditWorker, McpRepoWorker};
 use crate::test_support::{ApproveAllGate, CapturingDenyGate, FixedDenyGate, init_git_repo_arc};
 use serde_json::json;
 use std::process::Command;
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 fn extract_job_id(output: &str) -> String {
     output

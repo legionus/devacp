@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-use crate::mcp::constant_re;
-use crate::util::truncate_chars;
+use crate::util::{constant_re, truncate_chars};
 use regex::Regex;
 use std::cell::RefCell;
 use std::path::Path;
