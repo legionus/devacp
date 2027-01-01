@@ -13,10 +13,10 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub(crate) const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_READ_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug)]
-pub(crate) enum ToolError {
+pub enum ToolError {
     UnknownTool(String),
     InvalidArgs(String),
     Execution(String),
@@ -35,7 +35,7 @@ impl fmt::Display for ToolError {
 impl std::error::Error for ToolError {}
 
 #[derive(Debug)]
-pub(crate) struct ToolExecOutput {
+pub struct ToolExecOutput {
     pub text: String,
     pub display: ToolDisplay,
     pub status_override: Option<String>,
@@ -44,7 +44,7 @@ pub(crate) struct ToolExecOutput {
 }
 
 impl ToolExecOutput {
-    pub(crate) fn simple(text: String, display: ToolDisplay) -> Self {
+    pub fn simple(text: String, display: ToolDisplay) -> Self {
         Self {
             text,
             display,
@@ -54,7 +54,7 @@ impl ToolExecOutput {
         }
     }
 
-    pub(crate) fn text_only(tool: &str, text: String) -> Self {
+    pub fn text_only(tool: &str, text: String) -> Self {
         Self::simple(text, ToolDisplay::minimal(tool))
     }
 }
@@ -63,15 +63,15 @@ impl ToolExecOutput {
 /// (`repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`,
 /// and `skill`), free of host-only TUI/SQLite/sandbox dependencies.
 #[derive(Debug)]
-pub(crate) struct WorkerToolEngine {
-    pub(crate) repo: Arc<RepoContext>,
-    pub(crate) refs: Arc<RefRepoRegistry>,
-    pub(crate) skills: Arc<SkillRegistry>,
-    pub(crate) sandbox_mounts_skills: bool,
+pub struct WorkerToolEngine {
+    pub repo: Arc<RepoContext>,
+    pub refs: Arc<RefRepoRegistry>,
+    pub skills: Arc<SkillRegistry>,
+    pub sandbox_mounts_skills: bool,
 }
 
 impl WorkerToolEngine {
-    pub(crate) fn new(
+    pub fn new(
         repo: Arc<RepoContext>,
         refs: Arc<RefRepoRegistry>,
         skills: Arc<SkillRegistry>,
@@ -85,7 +85,7 @@ impl WorkerToolEngine {
         }
     }
 
-    pub(super) fn resolve_read_repo(
+    pub(crate) fn resolve_read_repo(
         &self,
         selector: Option<&str>,
     ) -> Result<&RepoContext, ToolError> {
@@ -115,7 +115,7 @@ impl WorkerToolEngine {
 
     /// Execute one of the six read-only worker tools and return its text output
     /// and structured `ToolDisplay`.
-    pub(crate) fn call_tool(
+    pub fn call_tool(
         &self,
         name: &str,
         normalized_args: Value,
@@ -141,10 +141,7 @@ impl WorkerToolEngine {
     }
 }
 
-pub(crate) fn resolve_public_repo_path(
-    repo: &RepoContext,
-    raw: &str,
-) -> Result<PathBuf, ToolError> {
+pub fn resolve_public_repo_path(repo: &RepoContext, raw: &str) -> Result<PathBuf, ToolError> {
     let resolved = repo
         .resolve_safe_path(raw)
         .map_err(|e| ToolError::Execution(e.to_string()))?;
@@ -161,6 +158,6 @@ pub(crate) fn resolve_public_repo_path(
     Ok(resolved)
 }
 
-pub(crate) fn parse_args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, ToolError> {
+pub fn parse_args<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, ToolError> {
     serde_json::from_value(value).map_err(|e| ToolError::InvalidArgs(e.to_string()))
 }

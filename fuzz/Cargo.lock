@@ -515,6 +515,7 @@ dependencies = [
  "cap-std",
  "clap",
  "crossterm",
+ "devacp-mcp-worker",
  "futures-util",
  "getrandom",
  "grep-regex",
@@ -555,6 +556,33 @@ dependencies = [
  "libfuzzer-sys",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "devacp-mcp-worker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cap-std",
+ "grep-regex",
+ "grep-searcher",
+ "ignore",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-c",
+ "tree-sitter-cpp",
+ "tree-sitter-go",
+ "tree-sitter-javascript",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
+ "uuid",
 ]
 
 [[package]]

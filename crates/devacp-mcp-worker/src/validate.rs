@@ -191,5 +191,5 @@ pub fn sanitize_container_label(raw: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/validate.rs"]
+#[path = "../../../tests/unit/validate.rs"]
 mod tests;

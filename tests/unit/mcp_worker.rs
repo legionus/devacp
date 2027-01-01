@@ -5,6 +5,7 @@ use crate::mcp::tools::{McpToolContext, ToolRegistry};
 use crate::refs::RefRepoConfig;
 use crate::skills::SkillRegistry;
 use crate::tool_display::ToolDisplayBody;
+use devacp_mcp_worker::protocol::write_json_line;
 use serde_json::json;
 use std::collections::BTreeMap;
 use tokio::io::{BufReader, duplex};

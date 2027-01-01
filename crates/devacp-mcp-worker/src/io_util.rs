@@ -31,7 +31,7 @@ impl From<std::io::Error> for BoundedReadError {
 }
 
 /// Convert an owned byte buffer into a `String` without copying when it is already valid UTF-8.
-pub(crate) fn bytes_to_string_lossy(buf: Vec<u8>) -> String {
+pub fn bytes_to_string_lossy(buf: Vec<u8>) -> String {
     String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
@@ -391,5 +391,5 @@ fn push_tail_ring(
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/io_util.rs"]
+#[path = "../../../tests/unit/io_util.rs"]
 mod tests;

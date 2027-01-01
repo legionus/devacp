@@ -4,12 +4,12 @@
 
 use super::format::format_truncation_footer;
 use super::worker_engine::{ToolError, ToolExecOutput, WorkerToolEngine};
-use schemars::JsonSchema;
 use serde::Deserialize;
 use std::fmt::Write as _;
 
-#[derive(Debug, Default, Deserialize, JsonSchema)]
-pub(crate) struct SkillArgs {
+#[derive(Debug, Default, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct SkillArgs {
     /// Skill name (omit to list all skills).
     #[serde(default)]
     pub name: Option<String>,
@@ -19,7 +19,7 @@ pub(crate) struct SkillArgs {
 }
 
 impl WorkerToolEngine {
-    pub(crate) fn skill(&self, args: SkillArgs) -> Result<ToolExecOutput, ToolError> {
+    pub fn skill(&self, args: SkillArgs) -> Result<ToolExecOutput, ToolError> {
         let name_opt = args
             .name
             .as_deref()

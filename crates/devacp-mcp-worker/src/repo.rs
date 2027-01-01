@@ -6,14 +6,14 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct GitWorktreeStatus {
+pub struct GitWorktreeStatus {
     pub modified: usize,
     pub deleted: usize,
 }
 
 impl GitWorktreeStatus {
     /// Format non-zero counts compactly (`+M/-D`, `+M`, or `-D`).
-    pub(crate) fn format_compact(self) -> Option<String> {
+    pub fn format_compact(self) -> Option<String> {
         match (self.modified, self.deleted) {
             (0, 0) => None,
             (m, 0) => Some(format!("+{m}")),
@@ -24,7 +24,7 @@ impl GitWorktreeStatus {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct RepoContext {
+pub struct RepoContext {
     pub root: PathBuf,
     pub display_root: Option<PathBuf>,
     pub is_git: bool,
@@ -37,14 +37,14 @@ pub(crate) struct RepoContext {
 impl RepoContext {
     /// Returns the path displayed in `repo_inspect(op="overview")` (the host
     /// repository path when running inside a containerized MCP worker).
-    pub(crate) fn display_root_path(&self) -> &Path {
+    pub fn display_root_path(&self) -> &Path {
         self.display_root.as_deref().unwrap_or(&self.root)
     }
 
     /// Discover the repository root starting at `path` (or current working directory).
     /// If inside a git repository, resolves the git toplevel and reads branch/HEAD metadata.
     /// Otherwise falls back to the canonicalized target directory with `is_git = false`.
-    pub(crate) fn discover(path: Option<&Path>) -> Result<Self> {
+    pub fn discover(path: Option<&Path>) -> Result<Self> {
         let start = match path {
             Some(p) => p.to_path_buf(),
             None => std::env::current_dir().context("Failed to determine current directory")?,
@@ -93,7 +93,7 @@ impl RepoContext {
         })
     }
 
-    pub(crate) fn refresh_git_meta(&mut self) {
+    pub fn refresh_git_meta(&mut self) {
         if !self.is_git {
             return;
         }
@@ -111,7 +111,7 @@ impl RepoContext {
 
     /// Resolve a path relative to `self.root` (or an absolute path inside `self.root`),
     /// rejecting any traversal outside `self.root` (including via symlinks).
-    pub(crate) fn resolve_safe_path(&self, raw: &str) -> Result<PathBuf> {
+    pub fn resolve_safe_path(&self, raw: &str) -> Result<PathBuf> {
         if raw.contains('\0') {
             return Err(anyhow!("Path contains NUL byte"));
         }
@@ -232,7 +232,7 @@ impl RepoContext {
     }
 
     /// Returns true if `path` points to `.git` or anything inside `.git/`.
-    pub(crate) fn is_git_internal_path(&self, path: &Path) -> bool {
+    pub fn is_git_internal_path(&self, path: &Path) -> bool {
         let rel = path.strip_prefix(&self.root).unwrap_or(path);
         rel.components()
             .any(|c| matches!(c, Component::Normal(s) if s == ".git"))
@@ -240,7 +240,7 @@ impl RepoContext {
 
     /// Returns true if `path` touches any unconditionally forbidden directory
     /// (`.git`, `.ssh`, `.gnupg`) relative to `self.root`.
-    pub(crate) fn is_forbidden_repo_path(&self, path: &Path) -> bool {
+    pub fn is_forbidden_repo_path(&self, path: &Path) -> bool {
         let rel = path.strip_prefix(&self.root).unwrap_or(path);
         rel.components()
             .any(|c| matches!(c, Component::Normal(s) if is_forbidden_component(s)))
@@ -249,14 +249,14 @@ impl RepoContext {
     /// Open `self.root` as a `cap-std` capability directory handle so subsequent
     /// file operations stay bounded beneath `repo.root` at the kernel level
     /// (`openat2(RESOLVE_BENEATH)` on Linux).
-    pub(crate) fn open_root_dir(&self) -> Result<cap_std::fs::Dir> {
+    pub fn open_root_dir(&self) -> Result<cap_std::fs::Dir> {
         cap_std::fs::Dir::open_ambient_dir(&self.root, cap_std::ambient_authority())
             .with_context(|| format!("Failed to open repository root '{}'", self.root.display()))
     }
 
     /// Validate that `abs_path` lies strictly beneath `self.root`, contains only
     /// normal relative components, and does not touch `.git`, `.ssh`, or `.gnupg`.
-    pub(crate) fn relative_public_path(&self, abs_path: &Path) -> Result<PathBuf> {
+    pub fn relative_public_path(&self, abs_path: &Path) -> Result<PathBuf> {
         let rel = abs_path.strip_prefix(&self.root).map_err(|_| {
             anyhow!(
                 "Path '{}' escapes repository root '{}'",
@@ -290,7 +290,7 @@ impl RepoContext {
     /// Walk `rel_parent` component-by-component beneath `root_dir`, rejecting any
     /// symlink or forbidden component (`.git`, `.ssh`, `.gnupg`) and optionally
     /// creating missing directories.
-    pub(crate) fn open_dir_no_symlink(
+    pub fn open_dir_no_symlink(
         root_dir: &cap_std::fs::Dir,
         rel_parent: &Path,
         create_missing: bool,
@@ -402,7 +402,7 @@ impl RepoContext {
     /// Open a regular non-symlink file strictly inside `root_dir` via `cap-std`,
     /// rejecting `.git`, `.ssh`, `.gnupg`, symlinks, non-regular files, and
     /// concurrent `(dev, ino)` swaps on Unix.
-    pub(crate) fn open_file_no_symlink_in_dir(
+    pub fn open_file_no_symlink_in_dir(
         root_dir: &cap_std::fs::Dir,
         rel: &Path,
         max_bytes: Option<u64>,
@@ -476,7 +476,7 @@ impl RepoContext {
 
     /// Open a regular non-symlink file inside `self.root` (and outside forbidden
     /// directories) via `cap-std` directory handles.
-    pub(crate) fn open_public_file(
+    pub fn open_public_file(
         &self,
         abs_path: &Path,
         max_bytes: Option<u64>,
@@ -488,11 +488,7 @@ impl RepoContext {
 
     /// Read a regular non-symlink file inside `self.root` (and outside forbidden
     /// directories) via `cap-std` directory handles, strictly bounded to `max_bytes`.
-    pub(crate) fn read_public_file_bounded(
-        &self,
-        abs_path: &Path,
-        max_bytes: u64,
-    ) -> Result<String> {
+    pub fn read_public_file_bounded(&self, abs_path: &Path, max_bytes: u64) -> Result<String> {
         use std::io::Read as _;
 
         let rel = self.relative_public_path(abs_path)?;
@@ -513,7 +509,7 @@ impl RepoContext {
     }
 
     /// Validate a git revision/range string supplied by an untrusted client.
-    pub(crate) fn validate_git_rev(rev: &str) -> Result<()> {
+    pub fn validate_git_rev(rev: &str) -> Result<()> {
         if rev.is_empty() {
             return Err(anyhow!("Git revision cannot be empty"));
         }
@@ -530,7 +526,7 @@ impl RepoContext {
         Ok(())
     }
 
-    pub(crate) fn relative_display(&self, path: &Path) -> String {
+    pub fn relative_display(&self, path: &Path) -> String {
         path.strip_prefix(&self.root)
             .map(|p| {
                 let s = p.to_string_lossy();
@@ -543,7 +539,7 @@ impl RepoContext {
             .unwrap_or_else(|_| path.to_string_lossy().into_owned())
     }
 
-    pub(crate) fn repo_name(&self) -> String {
+    pub fn repo_name(&self) -> String {
         self.root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -551,7 +547,7 @@ impl RepoContext {
     }
 
     /// Return a filesystem-safe, collision-resistant identifier for this worktree.
-    pub(crate) fn worktree_slug(&self) -> String {
+    pub fn worktree_slug(&self) -> String {
         const FNV_OFFSET: u32 = 0x811c_9dc5;
         const FNV_PRIME: u32 = 0x0100_0193;
         let mut hash = FNV_OFFSET;
@@ -568,7 +564,7 @@ impl RepoContext {
     /// Execute `git -C <root> <args...>` read-only (disabling fsmonitor,
     /// external diff/textconv, pager, file protocol, and hooks) and return
     /// stdout on success.
-    pub(crate) fn run_git(&self, args: &[&str]) -> Result<String> {
+    pub fn run_git(&self, args: &[&str]) -> Result<String> {
         self.run_git_with_env_and_stdin(args, &[], None, false)
     }
 
@@ -577,18 +573,14 @@ impl RepoContext {
     /// explicitly user-approved mutating commands (`git_commit`) that may run
     /// repository hooks; fsmonitor, external diff, pager, and file protocol
     /// remain disabled.
-    pub(crate) fn run_git_with_stdin(
-        &self,
-        args: &[&str],
-        stdin_data: Option<&[u8]>,
-    ) -> Result<String> {
+    pub fn run_git_with_stdin(&self, args: &[&str], stdin_data: Option<&[u8]>) -> Result<String> {
         self.run_git_with_env_and_stdin(args, &[], stdin_data, true)
     }
 
     /// Execute `git -C <root> <args...>` with optional environment overrides
     /// (such as `GIT_INDEX_FILE`), optional stdin payload, and explicit hook
     /// permission control.
-    pub(crate) fn run_git_with_env_and_stdin(
+    pub fn run_git_with_env_and_stdin(
         &self,
         args: &[&str],
         env: &[(&str, &std::ffi::OsStr)],
@@ -599,11 +591,7 @@ impl RepoContext {
     }
 
     #[cfg(test)]
-    pub(crate) fn run_git_with_limit(
-        &self,
-        args: &[&str],
-        max_stdout_bytes: usize,
-    ) -> Result<String> {
+    pub fn run_git_with_limit(&self, args: &[&str], max_stdout_bytes: usize) -> Result<String> {
         self.run_git_inner(args, &[], None, false, max_stdout_bytes)
     }
 
@@ -737,7 +725,7 @@ impl RepoContext {
     }
 
     /// Count modified/untracked and deleted working-tree entries via `git status --porcelain=v1`.
-    pub(crate) fn query_worktree_status(&self) -> Option<GitWorktreeStatus> {
+    pub fn query_worktree_status(&self) -> Option<GitWorktreeStatus> {
         let raw = self.run_git(&["status", "--porcelain=v1"]).ok()?;
         let mut status = GitWorktreeStatus::default();
         for line in raw.lines() {
@@ -757,7 +745,7 @@ impl RepoContext {
     }
 
     /// Return `git diff --stat` against `HEAD` (or unstaged diff if `HEAD` does not exist yet).
-    pub(crate) fn git_diff_stat(&self) -> Option<String> {
+    pub fn git_diff_stat(&self) -> Option<String> {
         if !self.is_git {
             return None;
         }
@@ -781,7 +769,7 @@ const FORBIDDEN_REPO_COMPONENTS: &[&str] = &[".git", ".ssh", ".gnupg"];
 
 /// Returns true if a single path component is a sensitive directory whose direct
 /// access is unconditionally forbidden across MCP and skill tools (`.git`, `.ssh`, `.gnupg`).
-pub(crate) fn is_forbidden_component(name: &std::ffi::OsStr) -> bool {
+pub fn is_forbidden_component(name: &std::ffi::OsStr) -> bool {
     FORBIDDEN_REPO_COMPONENTS
         .iter()
         .any(|&forbidden| name == std::ffi::OsStr::new(forbidden))
@@ -821,7 +809,7 @@ fn apply_worker_git_config(cmd: &mut Command) {
 
 /// Probe why `git rev-parse --show-toplevel` fails for `dir`.
 /// Returns `None` when `dir` is a usable git repository.
-pub(crate) fn probe_git_error(dir: &Path) -> Option<String> {
+pub fn probe_git_error(dir: &Path) -> Option<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)
@@ -959,5 +947,5 @@ fn read_bounded_and_drain(mut reader: impl Read, max_bytes: usize) -> Vec<u8> {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/repo.rs"]
+#[path = "../../../tests/unit/repo.rs"]
 mod tests;

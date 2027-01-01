@@ -8,12 +8,12 @@ use crate::util::{canonicalize_json, sha256_hex, truncate_chars};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-pub(crate) const MAX_DISPLAY_DIFF_LINES: usize = 200;
-pub(crate) const MAX_DISPLAY_ROWS: usize = 50;
-pub(crate) const MAX_DISPLAY_STREAM_LINES: usize = 64;
+pub const MAX_DISPLAY_DIFF_LINES: usize = 200;
+pub const MAX_DISPLAY_ROWS: usize = 50;
+pub const MAX_DISPLAY_STREAM_LINES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum DiffPreviewLine {
+pub enum DiffPreviewLine {
     Added(String),
     Removed(String),
     Context(String),
@@ -22,7 +22,7 @@ pub(crate) enum DiffPreviewLine {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum DisplayTone {
+pub enum DisplayTone {
     Muted,
     Accent,
     Text,
@@ -34,13 +34,13 @@ pub(crate) enum DisplayTone {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ToolBadge {
+pub struct ToolBadge {
     pub text: String,
     pub tone: DisplayTone,
 }
 
 impl ToolBadge {
-    pub(crate) fn new(text: impl Into<String>, tone: DisplayTone) -> Self {
+    pub fn new(text: impl Into<String>, tone: DisplayTone) -> Self {
         Self {
             text: text.into(),
             tone,
@@ -49,13 +49,13 @@ impl ToolBadge {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ToolDisplaySpan {
+pub struct ToolDisplaySpan {
     pub text: String,
     pub tone: DisplayTone,
 }
 
 impl ToolDisplaySpan {
-    pub(crate) fn new(text: impl Into<String>, tone: DisplayTone) -> Self {
+    pub fn new(text: impl Into<String>, tone: DisplayTone) -> Self {
         Self {
             text: text.into(),
             tone,
@@ -65,7 +65,7 @@ impl ToolDisplaySpan {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum ToolDisplayBody {
+pub enum ToolDisplayBody {
     None,
     Lines {
         rows: Vec<Vec<ToolDisplaySpan>>,
@@ -97,7 +97,7 @@ pub(crate) enum ToolDisplayBody {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct ToolDisplay {
+pub struct ToolDisplay {
     pub tool: String,
     #[serde(default)]
     pub summary: Option<String>,
@@ -109,7 +109,7 @@ pub(crate) struct ToolDisplay {
 }
 
 impl ToolDisplay {
-    pub(crate) fn minimal(tool: &str) -> Self {
+    pub fn minimal(tool: &str) -> Self {
         Self {
             tool: sanitize_single_line(tool),
             summary: None,
@@ -119,7 +119,7 @@ impl ToolDisplay {
         }
     }
 
-    pub(crate) fn with_summary(tool: &str, summary: Option<String>) -> Self {
+    pub fn with_summary(tool: &str, summary: Option<String>) -> Self {
         Self {
             summary,
             ..Self::minimal(tool)
@@ -128,7 +128,7 @@ impl ToolDisplay {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct McpToolEvent {
+pub struct McpToolEvent {
     pub status_override: Option<String>,
     pub args_hash: String,
     pub output_hash: Option<String>,
@@ -137,7 +137,7 @@ pub(crate) struct McpToolEvent {
     pub display: ToolDisplay,
 }
 
-pub(crate) fn fingerprint_json_args(args: &Value) -> String {
+pub fn fingerprint_json_args(args: &Value) -> String {
     let owned;
     let normalized = match args {
         Value::Null => {
@@ -159,7 +159,7 @@ pub(crate) fn fingerprint_json_args(args: &Value) -> String {
     sha256_hex(serialized.as_bytes())
 }
 
-pub(crate) fn fingerprint_output_prefix(output: &str) -> String {
+pub fn fingerprint_output_prefix(output: &str) -> String {
     let clean = sanitize_terminal_text(output);
     let prefix: String = clean.trim().chars().take(256).collect();
     sha256_hex(prefix.as_bytes())
@@ -183,13 +183,13 @@ fn clean_str_field(map: &serde_json::Map<String, Value>, key: &str) -> Option<St
 /// `site`), shared across chat transcript rendering, clipboard copy/search
 /// text, detail viewer, permission prompts, and live turn-phase status.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SearchCallDisplay {
+pub struct SearchCallDisplay {
     pub subject: String,
     pub fields: Vec<(&'static str, String)>,
     pub has_extra_fields: bool,
 }
 
-pub(crate) fn parse_search_call_display_from_obj(
+pub fn parse_search_call_display_from_obj(
     kind: Option<&str>,
     input_obj: Option<&serde_json::Map<String, Value>>,
 ) -> Option<SearchCallDisplay> {
@@ -228,7 +228,7 @@ pub(crate) fn parse_search_call_display_from_obj(
     })
 }
 
-pub(crate) fn parse_search_call_display(
+pub fn parse_search_call_display(
     kind: Option<&str>,
     input_preview: Option<&str>,
 ) -> Option<SearchCallDisplay> {
@@ -237,7 +237,7 @@ pub(crate) fn parse_search_call_display(
     parse_search_call_display_from_obj(kind, obj)
 }
 
-pub(crate) fn format_generic_json_summary(map: &serde_json::Map<String, Value>) -> Option<String> {
+pub fn format_generic_json_summary(map: &serde_json::Map<String, Value>) -> Option<String> {
     if map.is_empty() {
         return None;
     }
@@ -279,7 +279,7 @@ pub(crate) fn format_generic_json_summary(map: &serde_json::Map<String, Value>) 
     }
 }
 
-pub(crate) fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String> {
+pub fn format_mcp_arg_summary(tool: &str, args: &Value) -> Option<String> {
     let Value::Object(map) = args else {
         return None;
     };
@@ -692,7 +692,7 @@ fn push_truncated_diff_footer(lines: &mut Vec<DiffPreviewLine>, hidden: usize) {
     }
 }
 
-pub(crate) fn build_lcs_edit_diff(
+pub fn build_lcs_edit_diff(
     old_text: &str,
     new_text: &str,
     replace_all: bool,
@@ -797,7 +797,7 @@ pub(crate) fn build_lcs_edit_diff(
     (stats, lines)
 }
 
-pub(crate) fn build_write_file_diff(content: &str) -> (String, Vec<DiffPreviewLine>) {
+pub fn build_write_file_diff(content: &str) -> (String, Vec<DiffPreviewLine>) {
     let mut lines: Vec<DiffPreviewLine> = Vec::new();
     let mut total_lines = 0usize;
     for l in content.lines() {
@@ -841,7 +841,7 @@ fn parse_hunk_counts(line: &str) -> Option<(usize, usize)> {
     Some((parse_count(old_part)?, parse_count(new_part)?))
 }
 
-pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPreviewLine>) {
+pub fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPreviewLine>) {
     let mut files: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut stanza_dst: Option<&str> = None;
     let mut stanza_recorded = false;
@@ -1073,7 +1073,7 @@ pub(crate) fn build_unified_diff(raw: &str) -> (usize, usize, usize, Vec<DiffPre
     (file_count, added, removed, diff_lines)
 }
 
-pub(crate) fn build_git_stat_row(path: &str, summary: &str) -> Vec<ToolDisplaySpan> {
+pub fn build_git_stat_row(path: &str, summary: &str) -> Vec<ToolDisplaySpan> {
     let mut spans = vec![
         ToolDisplaySpan {
             text: format!("{} ", sanitize_single_line(path)),

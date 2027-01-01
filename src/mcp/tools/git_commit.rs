@@ -2,9 +2,9 @@
 
 //! Host-side approval-gated `git_commit` MCP tool.
 
-use super::git::build_git_commit_display;
 use super::*;
 use crate::mcp::gate::{McpApprovalDecision, McpApprovalRequest, McpApprovalTarget};
+use devacp_mcp_worker::tools::build_git_commit_display;
 
 const MAX_COMMIT_MESSAGE_BYTES: usize = 32 * 1024;
 const MAX_COMMIT_PATHS: usize = 512;

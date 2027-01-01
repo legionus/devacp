@@ -9,11 +9,11 @@ use super::format::{
 use super::worker_engine::{
     MAX_READ_FILE_BYTES, ToolError, ToolExecOutput, WorkerToolEngine, resolve_public_repo_path,
 };
-use crate::mcp::symbols::{
-    SymbolInfo, extract_file_symbols, find_symbols_in_extracted, is_supported_symbol_file,
-};
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
+use crate::symbols::{
+    SymbolInfo, extract_file_symbols, find_symbols_in_extracted, is_supported_symbol_file,
+};
 use crate::tool_display::{
     DisplayTone, MAX_DISPLAY_ROWS, ToolBadge, ToolDisplay, ToolDisplayBody, ToolDisplaySpan,
 };
@@ -25,23 +25,24 @@ use grep_searcher::{
 use ignore::WalkBuilder;
 use ignore::overrides::OverrideBuilder;
 use regex::Regex;
-use schemars::JsonSchema;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum RepoInspectOp {
+pub enum RepoInspectOp {
     Overview,
     Tree,
     Related,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoInspectArgs {
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RepoInspectArgs {
     /// Operation: overview (incl. refs), tree, or related.
     pub op: RepoInspectOp,
     /// Ref repo name.
@@ -68,8 +69,9 @@ fn default_tree_entries() -> usize {
     200
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoSearchArgs {
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RepoSearchArgs {
     /// Ref repo name.
     #[serde(default)]
     pub repo: Option<String>,
@@ -117,8 +119,9 @@ fn default_max_matches() -> usize {
     50
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoSymbolsArgs {
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RepoSymbolsArgs {
     /// Ref repo name.
     #[serde(default)]
     pub repo: Option<String>,
@@ -149,8 +152,9 @@ fn default_symbol_max_files() -> usize {
     25
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoReadItem {
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RepoReadItem {
     /// Ref repo name.
     #[serde(default)]
     pub repo: Option<String>,
@@ -173,8 +177,9 @@ pub(crate) struct RepoReadItem {
     pub context_lines: usize,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoReadArgs {
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RepoReadArgs {
     /// Targets to read (1..20).
     pub items: Vec<RepoReadItem>,
     /// Shared line cap across items (max 800).
@@ -195,7 +200,7 @@ fn default_related_limit() -> usize {
 }
 
 impl WorkerToolEngine {
-    pub(crate) fn repo_inspect(&self, args: RepoInspectArgs) -> Result<ToolExecOutput, ToolError> {
+    pub fn repo_inspect(&self, args: RepoInspectArgs) -> Result<ToolExecOutput, ToolError> {
         match args.op {
             RepoInspectOp::Overview => {
                 let text = self.inspect_overview(args.repo.as_deref())?;
@@ -415,7 +420,7 @@ impl WorkerToolEngine {
         build_tree(repo, &base, max_depth, glob, max_entries)
     }
 
-    pub(super) fn repo_search(&self, args: RepoSearchArgs) -> Result<ToolExecOutput, ToolError> {
+    pub(crate) fn repo_search(&self, args: RepoSearchArgs) -> Result<ToolExecOutput, ToolError> {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
         if args.query.is_empty() {
             return Err(ToolError::InvalidArgs("query cannot be empty".into()));
@@ -718,7 +723,7 @@ impl WorkerToolEngine {
         ))
     }
 
-    pub(super) fn repo_symbols(&self, args: RepoSymbolsArgs) -> Result<ToolExecOutput, ToolError> {
+    pub(crate) fn repo_symbols(&self, args: RepoSymbolsArgs) -> Result<ToolExecOutput, ToolError> {
         let repo = self.resolve_read_repo(args.repo.as_deref())?;
         let target = resolve_public_repo_path(repo, &args.path)?;
         if !target.exists() {
@@ -825,7 +830,7 @@ impl WorkerToolEngine {
         ))
     }
 
-    pub(super) fn repo_read(&self, args: RepoReadArgs) -> Result<ToolExecOutput, ToolError> {
+    pub(crate) fn repo_read(&self, args: RepoReadArgs) -> Result<ToolExecOutput, ToolError> {
         const MAX_BATCH_ITEMS: usize = 20;
         if args.items.is_empty() {
             return Err(ToolError::InvalidArgs("items cannot be empty".into()));

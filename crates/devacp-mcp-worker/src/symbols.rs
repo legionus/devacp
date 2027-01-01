@@ -12,7 +12,7 @@ thread_local! {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SymbolInfo {
+pub struct SymbolInfo {
     pub name: String,
     pub kind: String,
     pub start_line: usize,
@@ -74,12 +74,12 @@ fn ts_language(lang: LangKind) -> Option<Language> {
     }
 }
 
-pub(crate) fn is_supported_symbol_file(path: &Path) -> bool {
+pub fn is_supported_symbol_file(path: &Path) -> bool {
     detect_language(path).is_some()
 }
 
 /// Extract structural symbols from a source/documentation file.
-pub(crate) fn extract_file_symbols(path: &Path, content: &str) -> Vec<SymbolInfo> {
+pub fn extract_file_symbols(path: &Path, content: &str) -> Vec<SymbolInfo> {
     let Some(lang) = detect_language(path) else {
         return Vec::new();
     };
@@ -91,7 +91,7 @@ pub(crate) fn extract_file_symbols(path: &Path, content: &str) -> Vec<SymbolInfo
 
 /// Find all symbols matching a query (exact matches if any exist, otherwise
 /// case-insensitive matches), returning `(qualified_name, SymbolInfo)`.
-pub(crate) fn find_symbols_in_extracted(
+pub fn find_symbols_in_extracted(
     symbols: &[SymbolInfo],
     symbol: &str,
 ) -> Vec<(String, SymbolInfo)> {
@@ -113,18 +113,14 @@ pub(crate) fn find_symbols_in_extracted(
 }
 
 #[cfg(test)]
-pub(crate) fn find_symbols_in_file(
-    path: &Path,
-    content: &str,
-    symbol: &str,
-) -> Vec<(String, SymbolInfo)> {
+pub fn find_symbols_in_file(path: &Path, content: &str, symbol: &str) -> Vec<(String, SymbolInfo)> {
     let symbols = extract_file_symbols(path, content);
     find_symbols_in_extracted(&symbols, symbol)
 }
 
 /// Find a symbol by exact or partial (case-insensitive) name match.
 #[cfg(test)]
-pub(crate) fn find_symbol_in_file(path: &Path, content: &str, symbol: &str) -> Option<SymbolInfo> {
+pub fn find_symbol_in_file(path: &Path, content: &str, symbol: &str) -> Option<SymbolInfo> {
     find_symbols_in_file(path, content, symbol)
         .into_iter()
         .next()
@@ -770,5 +766,5 @@ fn extract_with_regex(lang: LangKind, content: &str) -> Vec<SymbolInfo> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/mcp_symbols.rs"]
+#[path = "../../../tests/unit/mcp_symbols.rs"]
 mod tests;

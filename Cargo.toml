@@ -22,12 +22,17 @@ bundled-sqlite = ["rusqlite/bundled"]
 provider-ollama = ["dep:reqwest"]
 fuzzing = []
 
+[workspace]
+members = [".", "crates/devacp-mcp-worker"]
+exclude = ["fuzz"]
+
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 cap-std = "4"
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
+devacp-mcp-worker = { path = "crates/devacp-mcp-worker", features = ["schema"] }
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 grep-regex = "0.1"
@@ -71,14 +76,14 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
 
-[workspace]
-exclude = ["fuzz"]
-
 [dev-dependencies]
 proptest = "1"
 tempfile = "3"
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 unsafe_code = "forbid"
 unreachable_pub = "warn"
 trivial_casts = "warn"
@@ -90,7 +95,7 @@ unit_bindings = "warn"
 meta_variable_misuse = "warn"
 missing_debug_implementations = "warn"
 
-[lints.clippy]
+[workspace.lints.clippy]
 # Phase 1 of the lint migration (2026-12): unwrap/expect are enabled as
 # warn lints and enforced as errors by the CI clippy step (-D warnings).
 unwrap_used = "warn"

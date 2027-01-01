@@ -595,6 +595,7 @@ dependencies = [
  "cap-std",
  "clap",
  "crossterm",
+ "devacp-mcp-worker",
  "futures-util",
  "getrandom 0.4.4",
  "grep-regex",
@@ -627,6 +628,35 @@ dependencies = [
  "tree-sitter-typescript",
  "unicode-segmentation",
  "unicode-width",
+ "uuid",
+]
+
+[[package]]
+name = "devacp-mcp-worker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cap-std",
+ "grep-regex",
+ "grep-searcher",
+ "ignore",
+ "proptest",
+ "regex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tree-sitter",
+ "tree-sitter-c",
+ "tree-sitter-cpp",
+ "tree-sitter-go",
+ "tree-sitter-javascript",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
  "uuid",
 ]
 

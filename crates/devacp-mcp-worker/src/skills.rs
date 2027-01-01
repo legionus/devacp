@@ -13,23 +13,23 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-pub(crate) const MAX_SKILLS: usize = 64;
-pub(crate) const MAX_SKILL_MD_BYTES: usize = 64 * 1024;
-pub(crate) const MAX_SKILL_FILE_BYTES: usize = 256 * 1024;
-pub(crate) const MAX_SKILL_LIST_FILES: usize = 64;
-pub(crate) const MAX_SKILL_WALK_DEPTH: usize = 4;
-pub(crate) const SANDBOX_SKILLS_MOUNT: &str = "/skills";
+pub const MAX_SKILLS: usize = 64;
+pub const MAX_SKILL_MD_BYTES: usize = 64 * 1024;
+pub const MAX_SKILL_FILE_BYTES: usize = 256 * 1024;
+pub const MAX_SKILL_LIST_FILES: usize = 64;
+pub const MAX_SKILL_WALK_DEPTH: usize = 4;
+pub const SANDBOX_SKILLS_MOUNT: &str = "/skills";
 const MAX_SKILL_DESC_CHARS: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SkillEntry {
+pub struct SkillEntry {
     pub name: String,
     pub description: String,
     pub dir: PathBuf,
 }
 
 #[derive(Debug, Clone, Default)]
-pub(crate) struct SkillRegistry {
+pub struct SkillRegistry {
     root: Option<PathBuf>,
     entries: BTreeMap<String, SkillEntry>,
 }
@@ -38,7 +38,7 @@ impl SkillRegistry {
     /// Discover `<root>/<name>/SKILL.md` skills beneath `skills_dir`.
     /// Missing directories log a warning and yield an empty registry; non-directory
     /// paths or invalid mount paths return an error.
-    pub(crate) fn discover(skills_dir: Option<&Path>) -> Result<Self> {
+    pub fn discover(skills_dir: Option<&Path>) -> Result<Self> {
         let Some(raw_dir) = skills_dir else {
             return Ok(Self::default());
         };
@@ -155,39 +155,35 @@ impl SkillRegistry {
         })
     }
 
-    pub(crate) fn root(&self) -> Option<&Path> {
+    pub fn root(&self) -> Option<&Path> {
         self.root.as_deref()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    pub(crate) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    pub(crate) fn get(&self, name: &str) -> Option<&SkillEntry> {
+    pub fn get(&self, name: &str) -> Option<&SkillEntry> {
         self.entries.get(name)
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &SkillEntry)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &SkillEntry)> {
         self.entries.iter().map(|(k, v)| (k.as_str(), v))
     }
 
     /// Return the path where `name` is visible inside the active sandbox, if mounted.
-    pub(crate) fn sandbox_path_for(
-        &self,
-        name: &str,
-        sandbox_mounts_skills: bool,
-    ) -> Option<String> {
+    pub fn sandbox_path_for(&self, name: &str, sandbox_mounts_skills: bool) -> Option<String> {
         let entry = self.get(name)?;
         sandbox_mounts_skills.then(|| format!("{SANDBOX_SKILLS_MOUNT}/{}", entry.name))
     }
 
     /// List auxiliary files inside skill `name` (excluding `SKILL.md`), bounded
     /// by depth and entry count and rejecting symlinks escaping the skill directory.
-    pub(crate) fn list_skill_files(&self, name: &str) -> Result<Vec<String>> {
+    pub fn list_skill_files(&self, name: &str) -> Result<Vec<String>> {
         let entry = self
             .get(name)
             .ok_or_else(|| anyhow!("Unknown skill '{name}'"))?;
@@ -247,7 +243,7 @@ impl SkillRegistry {
     }
 
     /// Read `SKILL.md` (or a validated relative file) strictly inside skill `name`.
-    pub(crate) fn read_skill_file(
+    pub fn read_skill_file(
         &self,
         name: &str,
         rel_path: Option<&str>,
@@ -301,7 +297,7 @@ impl SkillRegistry {
     /// If `raw_prompt` starts with `/<skill-name>`, load that skill's `SKILL.md`
     /// and expand it into a `<skill>` XML block for the outgoing wire prompt.
     /// Returns `None` when the leading token is not a registered `devacp` skill.
-    pub(crate) fn expand_slash_prompt(
+    pub fn expand_slash_prompt(
         &self,
         raw_prompt: &str,
         sandbox_mounts_skills: bool,
@@ -464,5 +460,5 @@ fn extract_skill_description(content: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/skills.rs"]
+#[path = "../../../tests/unit/skills.rs"]
 mod tests;

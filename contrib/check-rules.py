@@ -60,7 +60,8 @@ def err(location: str, message: str) -> None:
     errors.append(f"ERROR: {location}: {message}")
 
 
-src_rs = sorted((ROOT / "src").rglob("*.rs"))
+src_roots = [ROOT / "src"] + sorted((ROOT / "crates").glob("*/src"))
+src_rs = sorted(p for base in src_roots for p in base.rglob("*.rs"))
 test_rs = sorted((ROOT / "tests").rglob("*.rs"))
 
 # 1. SPDX header; 2. inline mod tests; 4. lint suppression policy.
@@ -108,7 +109,7 @@ for p in src_rs + test_rs:
     rel = p.relative_to(ROOT)
     if not lines or lines[0] != SPDX:
         err(rel, "missing SPDX license header on first line")
-    is_src = p.is_relative_to(ROOT / "src")
+    is_src = any(p.is_relative_to(base) for base in src_roots)
     is_unit_test = p.is_relative_to(unit_dir)
     if p.parent != ROOT / "tests":
         for lineno, line in enumerate(lines, 1):
@@ -123,10 +124,11 @@ for p in sorted((ROOT / "tests" / "unit").glob("*.rs")):
     if f"tests/unit/{p.name}" not in src_text:
         err(f"tests/unit/{p.name}", "orphan unit test file (link it from src via #[path])")
 
-# 8. Clean stdout in src/mcp/: no print!/println!/dbg! macros (AGENTS.md §3.6).
+# 8. Clean stdout in src/mcp/ and crates/devacp-mcp-worker/src/: no print!/println!/dbg! macros (AGENTS.md §3.6).
 stdout_macro_re = re.compile(r"\b(print|println|dbg)!")
+clean_stdout_roots = [ROOT / "src" / "mcp", ROOT / "crates" / "devacp-mcp-worker" / "src"]
 for p in src_rs:
-    if not p.is_relative_to(ROOT / "src" / "mcp"):
+    if not any(p.is_relative_to(base) for base in clean_stdout_roots):
         continue
     for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
         stripped = line.lstrip()

@@ -3,9 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cli_format;
-pub mod io_util;
-pub mod sanitize;
-pub mod validate;
+pub use devacp_mcp_worker::{io_util, sanitize, validate};
 
 mod acp;
 mod agents;
@@ -18,16 +16,13 @@ mod lifecycle;
 mod loop_guard;
 mod mcp;
 mod rc;
-mod refs;
-mod repo;
+pub(crate) use devacp_mcp_worker::{refs, repo, skills, tool_display};
 mod sandbox;
 mod sessions;
 mod shell_command;
-mod skills;
 mod status_bar;
 mod system;
 mod theme;
-mod tool_display;
 mod tui;
 mod util;
 mod worktree;

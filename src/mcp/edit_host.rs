@@ -63,3 +63,7 @@ pub(crate) async fn apply_prepared_write(
     attach_checkpoint_footer(&mut display, checkpoint_id);
     Ok((text, display))
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/mcp_edit.rs"]
+mod tests;

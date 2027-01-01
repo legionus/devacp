@@ -2,13 +2,12 @@
 
 //! Controlled primary-repository write, targeted edit, and unified patch tools.
 
-use crate::mcp::tools::{ToolError, resolve_public_repo_path};
 use crate::repo::RepoContext;
 use crate::tool_display::{
     ToolDisplay, ToolDisplayBody, build_lcs_edit_diff, build_write_file_diff,
 };
+use crate::tools::{ToolError, resolve_public_repo_path};
 use crate::util::{Sha256, sha256_hex};
-use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -16,12 +15,13 @@ use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::Path;
 use uuid::Uuid;
 
-const MAX_WRITE_FILE_BYTES: usize = 1024 * 1024;
+pub const MAX_WRITE_FILE_BYTES: usize = 1024 * 1024;
 const MAX_PREVIEW_LINES: usize = 80;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum RepoEditKind {
+pub enum RepoEditKind {
     #[default]
     Edit,
     Write,
@@ -29,8 +29,9 @@ pub(crate) enum RepoEditKind {
     Move,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoEditOp {
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RepoEditOp {
     /// Exact existing text to replace.
     pub old_text: String,
     /// Replacement text.
@@ -40,8 +41,9 @@ pub(crate) struct RepoEditOp {
     pub replace_all: bool,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoEditArgs {
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RepoEditArgs {
     /// Operation: edit (default), write, delete, or move.
     #[serde(default)]
     pub op: RepoEditKind,
@@ -89,7 +91,7 @@ struct MoveFileInput {
     overwrite: bool,
 }
 
-pub(crate) fn prepare_repo_edit(
+pub fn prepare_repo_edit(
     repo: &RepoContext,
     args: RepoEditArgs,
 ) -> Result<PreparedWrite, ToolError> {
@@ -136,14 +138,14 @@ pub(crate) fn prepare_repo_edit(
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub(crate) enum ExpectedFileState {
+pub enum ExpectedFileState {
     MustNotExist,
     Sha256 { digest: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum PreparedFileOp {
+pub enum PreparedFileOp {
     Write {
         rel_path: String,
         content: String,
@@ -161,7 +163,7 @@ pub(crate) enum PreparedFileOp {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct PreparedWrite {
+pub struct PreparedWrite {
     pub ops: Vec<PreparedFileOp>,
     pub approval_title: String,
     pub diff_preview: String,
@@ -340,7 +342,7 @@ fn compute_edit_line_summary(original: &str, updated: &str) -> String {
     format!("L{start_1}-L{end_1}, +{added}/-{removed}, total {total} lines")
 }
 
-fn projected_replaced_len(
+pub fn projected_replaced_len(
     current_len: usize,
     matches: usize,
     old_len: usize,
@@ -838,7 +840,7 @@ fn ensure_non_symlink_regular_file(
     Ok(())
 }
 
-pub(crate) fn apply_prepared_ops_blocking(
+pub fn apply_prepared_ops_blocking(
     repo: &RepoContext,
     ops: Vec<PreparedFileOp>,
     checkpoint_id: Option<u64>,
@@ -932,7 +934,3 @@ pub(crate) fn apply_prepared_ops_blocking(
     }
     Ok(parts.join(" | "))
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/mcp_edit.rs"]
-mod tests;

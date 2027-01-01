@@ -3,6 +3,7 @@
 use super::*;
 use crate::checkpoint::CheckpointManager;
 use crate::config::McpAccessMode;
+use crate::mcp::edit::{MAX_WRITE_FILE_BYTES, prepare_repo_edit, projected_replaced_len};
 use crate::mcp::edit_host::apply_prepared_write;
 use crate::mcp::gate::{DenyAllGate, McpApprovalDecision};
 use crate::mcp::tools::{McpToolContext, ToolRegistry};

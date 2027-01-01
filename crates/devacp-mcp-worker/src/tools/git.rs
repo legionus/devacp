@@ -14,14 +14,14 @@ use crate::tool_display::{
     build_git_stat_row, build_unified_diff,
 };
 use crate::util::truncate_chars;
-use schemars::JsonSchema;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum RepoGitOp {
+pub enum RepoGitOp {
     Status,
     Diff,
     Show,
@@ -30,8 +30,9 @@ pub(crate) enum RepoGitOp {
     Refs,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct RepoGitArgs {
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RepoGitArgs {
     /// Operation: status, diff, show, log, blame, or refs.
     pub op: RepoGitOp,
     /// Ref repo name.
@@ -94,7 +95,7 @@ fn default_refs_limit() -> usize {
 }
 
 impl WorkerToolEngine {
-    pub(crate) fn repo_git(&self, args: RepoGitArgs) -> Result<ToolExecOutput, ToolError> {
+    pub fn repo_git(&self, args: RepoGitArgs) -> Result<ToolExecOutput, ToolError> {
         let repo_ref = args.repo.as_deref();
         match args.op {
             RepoGitOp::Status => self.git_status(repo_ref, args.stat.unwrap_or(true)),
@@ -904,7 +905,7 @@ fn parse_stat_line_into(
     }
 }
 
-pub(crate) fn build_git_commit_display(tool: &str, raw: &str, show_subject: bool) -> ToolDisplay {
+pub fn build_git_commit_display(tool: &str, raw: &str, show_subject: bool) -> ToolDisplay {
     let body = raw.trim();
     let mut short_hash: Option<String> = None;
     let mut subject: Option<String> = None;
@@ -1136,7 +1137,7 @@ fn parse_git_blame_porcelain(porcelain: &str) -> (Vec<String>, Vec<String>) {
     (out_lines, legend)
 }
 
-pub(super) fn push_optional_repo_path(
+pub fn push_optional_repo_path(
     repo: &RepoContext,
     cmd_args: &mut Vec<String>,
     path: Option<&str>,

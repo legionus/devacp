@@ -3,7 +3,29 @@
 use super::*;
 
 fn init_temp_git_repo() -> tempfile::TempDir {
-    crate::test_support::init_git_repo(&[("src/lib.rs", "pub fn hi() {}\n")])
+    let dir = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&["init", "-q"]);
+    run(&["config", "user.name", "Test User"]);
+    run(&["config", "user.email", "test@example.com"]);
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/lib.rs"), "pub fn hi() {}\n").unwrap();
+    run(&["add", "-A"]);
+    run(&["commit", "-m", "initial"]);
+    dir
 }
 
 #[test]

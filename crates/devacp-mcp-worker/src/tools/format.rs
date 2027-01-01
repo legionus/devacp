@@ -4,20 +4,20 @@
 
 use std::fmt::Write as _;
 
-pub(super) const MAX_TOOL_OUTPUT_BYTES: usize = 48 * 1024;
-pub(super) const MAX_OUTPUT_LINE_CHARS: usize = 500;
-pub(super) const EMPTY_OUTPUT: &str = "(none)";
+pub const MAX_TOOL_OUTPUT_BYTES: usize = 48 * 1024;
+pub const MAX_OUTPUT_LINE_CHARS: usize = 500;
+pub const EMPTY_OUTPUT: &str = "(none)";
 
-pub(super) fn format_section_header(title: &str) -> String {
+pub fn format_section_header(title: &str) -> String {
     format!("--- {title} ---")
 }
 
-pub(super) fn format_truncation_footer(fields: &[(&str, String)]) -> String {
+pub fn format_truncation_footer(fields: &[(&str, String)]) -> String {
     let joined: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
     format!("[truncated: {}]", joined.join(" "))
 }
 
-pub(super) fn truncate_long_line(line: &str, max_chars: usize) -> String {
+pub fn truncate_long_line(line: &str, max_chars: usize) -> String {
     let char_count = line.chars().count();
     if char_count <= max_chars {
         return line.to_string();
@@ -27,7 +27,7 @@ pub(super) fn truncate_long_line(line: &str, max_chars: usize) -> String {
     format!("{prefix}… [truncated {omitted} chars]")
 }
 
-pub(super) fn truncate_output_with_flag(
+pub fn truncate_output_with_flag(
     output: String,
     max_lines: usize,
     max_bytes: usize,
@@ -77,6 +77,6 @@ pub(super) fn truncate_output_with_flag(
     }
 }
 
-pub(super) fn truncate_output_lines(output: String, max_lines: usize) -> String {
+pub fn truncate_output_lines(output: String, max_lines: usize) -> String {
     truncate_output_with_flag(output, max_lines, MAX_TOOL_OUTPUT_BYTES).0
 }

@@ -166,5 +166,5 @@ pub fn sanitize_single_line(input: &str) -> String {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/sanitize.rs"]
+#[path = "../../../tests/unit/sanitize.rs"]
 mod tests;

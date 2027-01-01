@@ -3,17 +3,12 @@
 //! Embedded MCP tool registry dispatching read-only navigation, git, storage,
 //! edit, and sandbox execution requests.
 
-mod format;
-mod git;
 mod git_commit;
-mod repo;
 mod sandbox;
 mod schema;
-mod skills;
 mod store;
-mod worker_engine;
 
-use format::{
+use devacp_mcp_worker::tools::format::{
     EMPTY_OUTPUT, format_section_header, format_truncation_footer, truncate_output_lines,
     truncate_output_with_flag,
 };
@@ -37,9 +32,13 @@ use crate::tool_display::{
     format_mcp_arg_summary,
 };
 use crate::util::truncate_chars;
-pub(crate) use git::RepoGitArgs;
+#[cfg(test)]
+pub(crate) use devacp_mcp_worker::tools::format;
+pub(crate) use devacp_mcp_worker::tools::{
+    RepoGitArgs, RepoInspectArgs, RepoReadArgs, RepoSearchArgs, RepoSymbolsArgs, SkillArgs,
+    ToolError, ToolExecOutput, WorkerToolEngine, parse_args, resolve_public_repo_path,
+};
 pub(crate) use git_commit::GitCommitArgs;
-pub(crate) use repo::{RepoInspectArgs, RepoReadArgs, RepoSearchArgs, RepoSymbolsArgs};
 pub(crate) use sandbox::{
     DEFAULT_SANDBOX_EXEC_APPROVAL_WAIT, DEFAULT_SANDBOX_EXEC_RUN_WAIT,
     DEFAULT_SANDBOX_JOB_STATUS_WAIT, SandboxExecArgs, SandboxJobArgs,
@@ -47,7 +46,6 @@ pub(crate) use sandbox::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-pub(crate) use skills::SkillArgs;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,9 +54,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 pub(crate) use store::SessionArgs;
 use store::memory_input_schema;
-pub(crate) use worker_engine::{
-    ToolError, ToolExecOutput, WorkerToolEngine, parse_args, resolve_public_repo_path,
-};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]

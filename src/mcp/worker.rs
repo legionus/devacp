@@ -16,16 +16,22 @@ use crate::lifecycle::{
     ContainerProcessExit, DEFAULT_MAX_AUTO_RESTARTS, DEFAULT_RESTART_WINDOW, RestartBudget,
     WatchedContainerProcess,
 };
-use crate::mcp::edit::{
-    PreparedFileOp, PreparedWrite, RepoEditArgs, apply_prepared_ops_blocking, prepare_repo_edit,
-};
-use crate::mcp::tools::{ToolError, ToolExecOutput, WorkerToolEngine, parse_args};
+use crate::mcp::edit::{PreparedFileOp, PreparedWrite};
+#[cfg(test)]
+use crate::mcp::tools::WorkerToolEngine;
+use crate::mcp::tools::{ToolError, ToolExecOutput};
 use crate::refs::RefRepoRegistry;
 use crate::repo::RepoContext;
 use crate::sanitize::sanitize_single_line;
 use crate::tool_display::ToolDisplay;
 use crate::validate::{validate_host_bind_path, validate_safe_token};
 use anyhow::{Context, Result, anyhow};
+pub(crate) use devacp_mcp_worker::protocol::{
+    EditWorkerOp, EditWorkerRequest, EditWorkerResponse, WorkerRequest, WorkerResponse,
+    decode_tool_error, is_worker_tool, run_edit_worker_stdio, run_worker_stdio,
+};
+#[cfg(test)]
+use devacp_mcp_worker::protocol::{run_edit_worker_stdio_io, run_worker_stdio_io};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -41,15 +47,6 @@ use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-pub(crate) const WORKER_TOOL_NAMES: &[&str] = &[
-    "repo_inspect",
-    "repo_search",
-    "repo_symbols",
-    "repo_read",
-    "repo_git",
-    "skill",
-];
-
 const WORKER_BINARY_CONTAINER_PATH: &str = "/usr/local/bin/devacp";
 const WORKER_WORKDIR: &str = "/work";
 const WORKER_REFS_ROOT: &str = "/refs";
@@ -59,41 +56,6 @@ const WORKER_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 const WORKER_SHUTDOWN_WAIT: Duration = Duration::from_secs(1);
 const MAX_WORKER_STDERR_LINES: usize = 32;
 
-pub(crate) fn is_worker_tool(name: &str) -> bool {
-    WORKER_TOOL_NAMES.contains(&name)
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct WorkerRequest {
-    id: u64,
-    #[serde(default)]
-    ping: bool,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    args: Value,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct WorkerResponse {
-    id: u64,
-    ok: bool,
-    #[serde(default)]
-    pong: bool,
-    #[serde(default)]
-    is_git: Option<bool>,
-    #[serde(default)]
-    git_error: Option<String>,
-    #[serde(default)]
-    text: Option<String>,
-    #[serde(default)]
-    display: Option<ToolDisplay>,
-    #[serde(default)]
-    error_kind: Option<String>,
-    #[serde(default)]
-    message: Option<String>,
-}
-
 /// Parameters for building the isolated Podman worker command line.
 pub(crate) struct WorkerPodmanSpec<'a> {
     pub container_name: &'a str,
@@ -102,27 +64,6 @@ pub(crate) struct WorkerPodmanSpec<'a> {
     pub repo: &'a RepoContext,
     pub refs: &'a RefRepoRegistry,
     pub skills_dir: Option<&'a Path>,
-}
-
-fn format_tool_error(err: ToolError) -> (&'static str, String) {
-    match err {
-        ToolError::UnknownTool(n) => ("unknown", n),
-        ToolError::InvalidArgs(m) => ("invalid_args", m),
-        ToolError::Execution(m) => ("execution", m),
-    }
-}
-
-fn decode_tool_error(
-    error_kind: Option<&str>,
-    message: Option<String>,
-    fallback: &str,
-) -> ToolError {
-    let msg = message.unwrap_or_else(|| fallback.to_string());
-    match error_kind {
-        Some("unknown") => ToolError::UnknownTool(msg),
-        Some("invalid_args") => ToolError::InvalidArgs(msg),
-        _ => ToolError::Execution(msg),
-    }
 }
 
 fn short_container_suffix() -> String {
@@ -1204,42 +1145,6 @@ impl McpRepoWorker {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-enum EditWorkerOp {
-    Ping,
-    Prepare {
-        args: Value,
-    },
-    Apply {
-        ops: Vec<PreparedFileOp>,
-        checkpoint_id: Option<u64>,
-    },
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct EditWorkerRequest {
-    id: u64,
-    #[serde(flatten)]
-    op: EditWorkerOp,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct EditWorkerResponse {
-    id: u64,
-    ok: bool,
-    #[serde(default)]
-    pong: bool,
-    #[serde(default)]
-    prepared: Option<PreparedWrite>,
-    #[serde(default)]
-    text: Option<String>,
-    #[serde(default)]
-    error_kind: Option<String>,
-    #[serde(default)]
-    message: Option<String>,
-}
-
 /// Client handle to an isolated RW Podman MCP edit worker communicating via
 /// bounded NDJSON lines over stdio.
 pub(crate) struct McpEditWorker {
@@ -1398,312 +1303,6 @@ impl McpEditWorker {
     pub(crate) async fn shutdown(&self) {
         self.proc.shutdown().await;
     }
-}
-
-/// Run the isolated read-only MCP worker loop over process stdin/stdout.
-pub(crate) async fn run_worker_stdio(engine: WorkerToolEngine) -> Result<()> {
-    let stdin = BufReader::new(tokio::io::stdin());
-    let stdout = tokio::io::stdout();
-    run_worker_stdio_io(stdin, stdout, engine).await
-}
-
-/// Run the isolated read-only MCP worker loop over arbitrary async streams.
-pub(crate) async fn run_worker_stdio_io<R, W>(
-    mut reader: R,
-    mut writer: W,
-    engine: WorkerToolEngine,
-) -> Result<()>
-where
-    R: AsyncBufRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let repo_is_git = engine.repo.is_git;
-    let repo_root = engine.repo.root.clone();
-    let engine = Arc::new(engine);
-    loop {
-        let line = match read_bounded_line(&mut reader, MAX_LINE_BYTES).await {
-            Ok(Some(l)) => l,
-            Ok(None) => return Ok(()),
-            Err(BoundedReadError::TooLong { max_bytes }) => {
-                let err_resp = WorkerResponse {
-                    id: 0,
-                    ok: false,
-                    pong: false,
-                    is_git: None,
-                    git_error: None,
-                    text: None,
-                    display: None,
-                    error_kind: Some("invalid_args".to_string()),
-                    message: Some(format!("Request line exceeded {max_bytes} bytes")),
-                };
-                write_json_line(&mut writer, &err_resp, "MCP worker").await?;
-                continue;
-            }
-            Err(BoundedReadError::Io(e)) => {
-                return Err(anyhow!("Worker stdin I/O error: {e}"));
-            }
-        };
-
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let req: WorkerRequest = match serde_json::from_str(trimmed) {
-            Ok(r) => r,
-            Err(e) => {
-                let err_resp = WorkerResponse {
-                    id: 0,
-                    ok: false,
-                    pong: false,
-                    is_git: None,
-                    git_error: None,
-                    text: None,
-                    display: None,
-                    error_kind: Some("invalid_args".to_string()),
-                    message: Some(format!("Invalid worker request JSON: {e}")),
-                };
-                write_json_line(&mut writer, &err_resp, "MCP worker").await?;
-                continue;
-            }
-        };
-
-        let resp = if req.ping {
-            let git_error = (!repo_is_git)
-                .then(|| crate::repo::probe_git_error(&repo_root))
-                .flatten();
-            WorkerResponse {
-                id: req.id,
-                ok: true,
-                pong: true,
-                is_git: Some(repo_is_git),
-                git_error,
-                text: None,
-                display: None,
-                error_kind: None,
-                message: None,
-            }
-        } else if !is_worker_tool(&req.name) {
-            WorkerResponse {
-                id: req.id,
-                ok: false,
-                pong: false,
-                is_git: None,
-                git_error: None,
-                text: None,
-                display: None,
-                error_kind: Some("unknown".to_string()),
-                message: Some(req.name),
-            }
-        } else {
-            let eng = Arc::clone(&engine);
-            let tool_name = req.name;
-            let args = req.args;
-            let res = tokio::task::spawn_blocking(move || eng.call_tool(&tool_name, args))
-                .await
-                .unwrap_or_else(|e| {
-                    Err(ToolError::Execution(format!(
-                        "Worker tool task panicked: {e}"
-                    )))
-                });
-            match res {
-                Ok(exec) => WorkerResponse {
-                    id: req.id,
-                    ok: true,
-                    pong: false,
-                    is_git: None,
-                    git_error: None,
-                    text: Some(exec.text),
-                    display: Some(exec.display),
-                    error_kind: None,
-                    message: None,
-                },
-                Err(err) => {
-                    let (kind, msg) = format_tool_error(err);
-                    WorkerResponse {
-                        id: req.id,
-                        ok: false,
-                        pong: false,
-                        is_git: None,
-                        git_error: None,
-                        text: None,
-                        display: None,
-                        error_kind: Some(kind.to_string()),
-                        message: Some(msg),
-                    }
-                }
-            }
-        };
-
-        write_json_line(&mut writer, &resp, "MCP worker").await?;
-    }
-}
-
-/// Run the isolated RW MCP edit-worker loop over process stdin/stdout.
-pub(crate) async fn run_edit_worker_stdio(repo: Arc<RepoContext>) -> Result<()> {
-    let stdin = BufReader::new(tokio::io::stdin());
-    let stdout = tokio::io::stdout();
-    run_edit_worker_stdio_io(stdin, stdout, repo).await
-}
-
-/// Run the isolated RW MCP edit-worker loop over arbitrary async streams.
-pub(crate) async fn run_edit_worker_stdio_io<R, W>(
-    mut reader: R,
-    mut writer: W,
-    repo: Arc<RepoContext>,
-) -> Result<()>
-where
-    R: AsyncBufRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    loop {
-        let line = match read_bounded_line(&mut reader, MAX_LINE_BYTES).await {
-            Ok(Some(l)) => l,
-            Ok(None) => return Ok(()),
-            Err(BoundedReadError::TooLong { max_bytes }) => {
-                let err_resp = EditWorkerResponse {
-                    id: 0,
-                    ok: false,
-                    pong: false,
-                    prepared: None,
-                    text: None,
-                    error_kind: Some("invalid_args".to_string()),
-                    message: Some(format!("Request line exceeded {max_bytes} bytes")),
-                };
-                write_json_line(&mut writer, &err_resp, "MCP edit worker").await?;
-                continue;
-            }
-            Err(BoundedReadError::Io(e)) => {
-                return Err(anyhow!("Edit worker stdin I/O error: {e}"));
-            }
-        };
-
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let req: EditWorkerRequest = match serde_json::from_str(trimmed) {
-            Ok(r) => r,
-            Err(e) => {
-                let err_resp = EditWorkerResponse {
-                    id: 0,
-                    ok: false,
-                    pong: false,
-                    prepared: None,
-                    text: None,
-                    error_kind: Some("invalid_args".to_string()),
-                    message: Some(format!("Invalid edit worker request JSON: {e}")),
-                };
-                write_json_line(&mut writer, &err_resp, "MCP edit worker").await?;
-                continue;
-            }
-        };
-
-        let resp = match req.op {
-            EditWorkerOp::Ping => EditWorkerResponse {
-                id: req.id,
-                ok: true,
-                pong: true,
-                prepared: None,
-                text: None,
-                error_kind: None,
-                message: None,
-            },
-            EditWorkerOp::Prepare { args } => {
-                let repo_owned = Arc::clone(&repo);
-                let res = tokio::task::spawn_blocking(move || {
-                    let parsed: RepoEditArgs = parse_args(args)?;
-                    prepare_repo_edit(&repo_owned, parsed)
-                })
-                .await
-                .unwrap_or_else(|e| {
-                    Err(ToolError::Execution(format!(
-                        "Edit worker prepare task panicked: {e}"
-                    )))
-                });
-                match res {
-                    Ok(prepared) => EditWorkerResponse {
-                        id: req.id,
-                        ok: true,
-                        pong: false,
-                        prepared: Some(prepared),
-                        text: None,
-                        error_kind: None,
-                        message: None,
-                    },
-                    Err(err) => {
-                        let (kind, msg) = format_tool_error(err);
-                        EditWorkerResponse {
-                            id: req.id,
-                            ok: false,
-                            pong: false,
-                            prepared: None,
-                            text: None,
-                            error_kind: Some(kind.to_string()),
-                            message: Some(msg),
-                        }
-                    }
-                }
-            }
-            EditWorkerOp::Apply { ops, checkpoint_id } => {
-                let repo_owned = Arc::clone(&repo);
-                let res = tokio::task::spawn_blocking(move || {
-                    apply_prepared_ops_blocking(&repo_owned, ops, checkpoint_id)
-                })
-                .await
-                .unwrap_or_else(|e| {
-                    Err(ToolError::Execution(format!(
-                        "Edit worker apply task panicked: {e}"
-                    )))
-                });
-                match res {
-                    Ok(text) => EditWorkerResponse {
-                        id: req.id,
-                        ok: true,
-                        pong: false,
-                        prepared: None,
-                        text: Some(text),
-                        error_kind: None,
-                        message: None,
-                    },
-                    Err(err) => {
-                        let (kind, msg) = format_tool_error(err);
-                        EditWorkerResponse {
-                            id: req.id,
-                            ok: false,
-                            pong: false,
-                            prepared: None,
-                            text: None,
-                            error_kind: Some(kind.to_string()),
-                            message: Some(msg),
-                        }
-                    }
-                }
-            }
-        };
-
-        write_json_line(&mut writer, &resp, "MCP edit worker").await?;
-    }
-}
-
-async fn write_json_line<W: AsyncWrite + Unpin, T: Serialize>(
-    writer: &mut W,
-    resp: &T,
-    label: &str,
-) -> Result<()> {
-    let mut encoded = serde_json::to_string(resp)
-        .with_context(|| format!("Failed to serialize {label} response"))?;
-    encoded.push('\n');
-    writer
-        .write_all(encoded.as_bytes())
-        .await
-        .with_context(|| format!("Failed to write {label} response"))?;
-    writer
-        .flush()
-        .await
-        .with_context(|| format!("Failed to flush {label} stdout"))?;
-    Ok(())
 }
 
 #[cfg(test)]
