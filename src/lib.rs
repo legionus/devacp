@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cli_format;
-pub use devacp_mcp_worker::{io_util, sanitize, validate};
+pub use devacp_common::{io_util, sanitize, validate};
 
 mod acp;
 mod agents;

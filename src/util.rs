@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 use anyhow::{Result, anyhow};
-pub(crate) use devacp_mcp_worker::util::{
+pub(crate) use devacp_common::util::{
     Sha256, canonicalize_json, format_unix_datetime, sha256_file_hex, sha256_hex,
     trim_incomplete_utf8_tail, truncate_chars, unix_to_utc_parts,
 };

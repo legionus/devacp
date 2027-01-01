@@ -1,0 +1,22 @@
+[package]
+name = "devacp-common"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "GPL-2.0-or-later"
+description = "Shared sanitization, validation, bounded I/O, and pure utilities for devacp crates"
+
+[dependencies]
+anyhow = "1"
+regex = "1"
+serde_json = "1"
+sha2 = { version = "0.11", default-features = false }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "sync", "time"] }
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

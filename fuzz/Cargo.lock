@@ -515,6 +515,7 @@ dependencies = [
  "cap-std",
  "clap",
  "crossterm",
+ "devacp-common",
  "devacp-mcp-worker",
  "futures-util",
  "getrandom",
@@ -549,6 +550,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "devacp-common"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "regex",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "devacp-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -564,6 +576,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cap-std",
+ "devacp-common",
  "grep-regex",
  "grep-searcher",
  "ignore",
@@ -571,7 +584,6 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "sha2",
  "tokio",
  "tracing",
  "tree-sitter",
