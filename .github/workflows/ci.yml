@@ -106,7 +106,7 @@ jobs:
           key: msrv
 
       - name: Check on MSRV
-        run: cargo +1.96 check --locked --all-targets
+        run: cargo +1.96 check --workspace --locked --all-targets
 
   coverage:
     name: Test coverage (cargo-llvm-cov)
@@ -123,10 +123,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
+          targets: x86_64-unknown-linux-musl
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: coverage
+
+      - name: Install musl-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
 
       - name: Install cargo-llvm-cov
         run: cargo install cargo-llvm-cov --locked --version 0.9.4
@@ -142,17 +148,23 @@ jobs:
 
       - name: Pull container images
         run: |
+          podman pull docker.io/library/alpine:latest
           podman pull docker.io/library/alpine:3.20
           podman pull docker.io/library/ubuntu:latest
           podman pull ghcr.io/anomalyco/opencode:latest
 
+      - name: Build static musl MCP worker
+        run: make worker
+
       - name: Coverage gate (fail under ${COVERAGE_FAIL_UNDER_LINES}% lines)
         shell: bash
+        env:
+          DEVACP_MCP_WORKER_BIN: ${{ github.workspace }}/target/debug/devacp-mcp-worker
         run: |
           set -euo pipefail
           cargo llvm-cov clean --workspace
-          # 1. Unit tests (src/lib.rs + devacp-provider-ollama) and integration tests (e2e_cli)
-          cargo llvm-cov test --locked --no-report
+          # 1. Unit tests (workspace crates + devacp-provider-ollama) and integration tests (e2e_cli)
+          cargo llvm-cov test --workspace --locked --no-report
           # 2. Ignored Podman sandbox E2E test
           cargo llvm-cov test --locked --no-report --lib \
             podman_sandbox_e2e_prepare_exec_refs_isolation_and_recovery -- --ignored --nocapture
@@ -250,9 +262,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libsqlite3-dev
 
+      - name: Install musl-tools
+        if: matrix.build_release
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: x86_64-unknown-linux-musl
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -262,18 +281,21 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --all-targets --locked ${{ matrix.features }} -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked ${{ matrix.features }} -- -D warnings
 
       - name: Test
-        run: cargo test --locked ${{ matrix.features }}
+        run: cargo test --workspace --locked ${{ matrix.features }}
 
-      - name: Release build
+      - name: Release build (host + static musl worker)
         if: matrix.build_release
-        env:
+        shell: bash
+        run: |
+          set -euo pipefail
+          make worker-release
+          file target/release/devacp-mcp-worker | grep -Eq 'static(-pie|ally) linked'
           # Hardening: keep debug assertions on for CI release builds so
           # overflow/contract violations surface instead of wrapping silently.
-          RUSTFLAGS: -C debug-assertions=on
-        run: cargo build --release --locked
+          RUSTFLAGS="-C debug-assertions=on" cargo build --release --locked
 
   podman-e2e:
     name: Podman E2E (${{ matrix.e2e }})
@@ -288,10 +310,17 @@ jobs:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
 
       - uses: Swatinem/rust-cache@v2
         with:
           key: default
+
+      - name: Install musl-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
 
       - name: Ensure Podman is installed
         run: |
@@ -304,10 +333,14 @@ jobs:
 
       - name: Pull container images
         run: |
+          podman pull docker.io/library/alpine:latest
           podman pull docker.io/library/alpine:3.20
           podman pull docker.io/library/ubuntu:latest
           podman pull ghcr.io/anomalyco/opencode:latest
           podman run --rm ghcr.io/anomalyco/opencode:latest --version
+
+      - name: Build static musl MCP worker
+        run: make worker
 
       - name: Build contrib OpenCode agent image
         run: |
