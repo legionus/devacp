@@ -243,6 +243,96 @@ async fn worker_duplex_roundtrip_proxies_tools_and_enforces_boundaries() {
     server_task.await.unwrap();
 }
 
+#[test]
+fn resolve_worker_binary_with_enforces_precedence_and_errors_cleanly() {
+    let tmp = tempfile::tempdir().unwrap();
+
+    let env_dir = tmp.path().join("env");
+    let exe_dir = tmp.path().join("exe");
+    let libexec_dir = tmp.path().join("libexec");
+    let path_dir = tmp.path().join("path");
+    for d in [&env_dir, &exe_dir, &libexec_dir, &path_dir] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    let env_bin = env_dir.join(WORKER_BIN_NAME);
+    let sibling_bin = exe_dir.join(WORKER_BIN_NAME);
+    let libexec_bin = libexec_dir.join(WORKER_BIN_NAME);
+    let path_bin = path_dir.join(WORKER_BIN_NAME);
+    let host_exe = exe_dir.join("devacp");
+    for f in [&env_bin, &sibling_bin, &libexec_bin, &path_bin, &host_exe] {
+        std::fs::write(f, b"bin").unwrap();
+    }
+
+    // 1. Explicit env override wins over sibling, libexec, and PATH.
+    let resolved = resolve_worker_binary_with(
+        env_bin.to_str(),
+        Some(&host_exe),
+        libexec_dir.to_str(),
+        |_| Some(path_bin.clone()),
+    )
+    .unwrap();
+    assert_eq!(resolved, env_bin);
+
+    // 2. Nonexistent explicit env override errors instead of falling back.
+    let missing_env = tmp.path().join("missing-worker");
+    let err = resolve_worker_binary_with(
+        missing_env.to_str(),
+        Some(&host_exe),
+        libexec_dir.to_str(),
+        |_| Some(path_bin.clone()),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains(WORKER_BIN_ENV), "unexpected error: {err}");
+
+    // 3. Sibling of current_exe wins over libexec and PATH.
+    let resolved = resolve_worker_binary_with(None, Some(&host_exe), libexec_dir.to_str(), |_| {
+        Some(path_bin.clone())
+    })
+    .unwrap();
+    assert_eq!(resolved, sibling_bin);
+
+    // 4. Compiled libexec wins over PATH when sibling is absent.
+    let empty_exe_dir = tmp.path().join("empty-exe");
+    std::fs::create_dir_all(&empty_exe_dir).unwrap();
+    let empty_host_exe = empty_exe_dir.join("devacp");
+    std::fs::write(&empty_host_exe, b"bin").unwrap();
+    let resolved = resolve_worker_binary_with(
+        Some("   "),
+        Some(&empty_host_exe),
+        libexec_dir.to_str(),
+        |_| Some(path_bin.clone()),
+    )
+    .unwrap();
+    assert_eq!(resolved, libexec_bin);
+
+    // 5. PATH fallback works when sibling and libexec are absent.
+    let missing_libexec = tmp.path().join("no-libexec");
+    let resolved = resolve_worker_binary_with(
+        None,
+        Some(&empty_host_exe),
+        missing_libexec.to_str(),
+        |name| (name == WORKER_BIN_NAME).then(|| path_bin.clone()),
+    )
+    .unwrap();
+    assert_eq!(resolved, path_bin);
+
+    // 6. Actionable error when no candidate exists.
+    let err = resolve_worker_binary_with(
+        None,
+        Some(&empty_host_exe),
+        missing_libexec.to_str(),
+        |_| None,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains(WORKER_BIN_NAME) && err.contains(WORKER_BIN_ENV),
+        "unexpected error: {err}"
+    );
+}
+
 #[tokio::test]
 async fn worker_ping_checked_reports_git_error_when_expecting_git_repo() {
     let (_git_dir, git_repo) =

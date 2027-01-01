@@ -108,3 +108,7 @@ where
         skills_dir,
     }))
 }
+
+#[cfg(test)]
+#[path = "../../../tests/unit/mcp_worker_cli.rs"]
+mod tests;
