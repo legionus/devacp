@@ -1,0 +1,129 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+            worker_target: x86_64-unknown-linux-musl
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            worker_target: aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install musl-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Rust toolchain (make setup)
+        env:
+          WORKER_TARGET: ${{ matrix.worker_target }}
+        run: make setup WORKER_TARGET="${WORKER_TARGET}"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.arch }}
+
+      - name: Build release binaries
+        shell: bash
+        env:
+          WORKER_TARGET: ${{ matrix.worker_target }}
+        run: |
+          set -euo pipefail
+          make release WORKER_TARGET="${WORKER_TARGET}"
+          file target/release/devacp-mcp-worker | grep -Eq 'static(-pie|ally) linked'
+          ./target/release/devacp --version
+          ./target/release/devacp-provider-ollama --version
+          ./target/release/devacp-mcp-worker --version
+
+      - name: Package release tarball
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          pkg="devacp-${TAG}-linux-${ARCH}"
+          stage="dist/${pkg}"
+          rm -rf dist
+          install -d "${stage}/config/agents" "${stage}/config/sandboxes" "${stage}/config/projects"
+          install -m 0755 target/release/devacp "${stage}/devacp"
+          install -m 0755 target/release/devacp-provider-ollama "${stage}/devacp-provider-ollama"
+          install -m 0755 target/release/devacp-mcp-worker "${stage}/devacp-mcp-worker"
+          install -m 0644 config/devacprc config/theme.rc "${stage}/config/"
+          install -m 0644 config/agents/*.rc "${stage}/config/agents/"
+          install -m 0644 config/sandboxes/*.rc "${stage}/config/sandboxes/"
+          install -m 0644 config/projects/devacp.rc.example "${stage}/config/projects/"
+          install -m 0644 LICENSE README.md SECURITY.md "${stage}/"
+          tar -C dist -czf "dist/${pkg}.tar.gz" "${pkg}"
+          (cd dist && sha256sum "${pkg}.tar.gz" > "${pkg}.tar.gz.sha256")
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: dist
+          merge-multiple: true
+          pattern: release-linux-*
+
+      - name: Create combined SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -- *.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release create "${TAG}" dist/*.tar.gz dist/SHA256SUMS \
+            --title "${TAG}" \
+            --generate-notes
