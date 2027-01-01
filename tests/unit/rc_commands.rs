@@ -256,24 +256,16 @@ fn text_edit_commands_metadata_and_default_bindings_use_no_alt_modifiers() {
 
     // Moved shortcuts live under Ctrl+x prefix.
     for (ctx, chord, expected) in [
-        (BindContext::Global, "Ctrl+x Ctrl+p", CommandId::CommandLine),
-        (
-            BindContext::Chat,
-            "Ctrl+x Ctrl+e",
-            CommandId::ExternalEditor,
-        ),
-        (BindContext::Chat, "Ctrl+x Ctrl+d", CommandId::Diff),
-        (BindContext::Chat, "Ctrl+x Ctrl+t", CommandId::Toggle),
-        (BindContext::Chat, "Ctrl+x Ctrl+z", CommandId::RewindPopup),
-        (BindContext::Chat, "Ctrl+x Ctrl+n", CommandId::NewChat),
-        (BindContext::Transcript, "Ctrl+x Ctrl+d", CommandId::Diff),
-        (BindContext::Transcript, "Ctrl+x Ctrl+t", CommandId::Toggle),
-        (
-            BindContext::Transcript,
-            "Ctrl+x Ctrl+z",
-            CommandId::RewindPopup,
-        ),
-        (BindContext::Transcript, "Ctrl+x Ctrl+n", CommandId::NewChat),
+        (BindContext::Global, "Ctrl+x p", CommandId::CommandLine),
+        (BindContext::Chat, "Ctrl+x e", CommandId::ExternalEditor),
+        (BindContext::Chat, "Ctrl+x d", CommandId::Diff),
+        (BindContext::Chat, "Ctrl+x t", CommandId::Toggle),
+        (BindContext::Chat, "Ctrl+x z", CommandId::RewindPopup),
+        (BindContext::Chat, "Ctrl+x n", CommandId::NewChat),
+        (BindContext::Transcript, "Ctrl+x d", CommandId::Diff),
+        (BindContext::Transcript, "Ctrl+x t", CommandId::Toggle),
+        (BindContext::Transcript, "Ctrl+x z", CommandId::RewindPopup),
+        (BindContext::Transcript, "Ctrl+x n", CommandId::NewChat),
     ] {
         let parsed = KeyChord::parse(chord).unwrap();
         let seq = km.resolve_chord(ctx, &parsed.0).expect(chord);
@@ -333,7 +325,7 @@ fn collapse_tools_default_binding_in_chat_and_transcript() {
     use crate::keybindings::{BindContext, KeyChord};
 
     let cfg = crate::config::AppConfig::default();
-    let parsed = KeyChord::parse("Ctrl+x Ctrl+o").unwrap();
+    let parsed = KeyChord::parse("Ctrl+x o").unwrap();
     for ctx in [BindContext::Chat, BindContext::Transcript] {
         let seq = cfg.keymap.resolve_chord(ctx, &parsed.0).unwrap();
         let cmd = seq.0.first().expect("binding command");

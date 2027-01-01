@@ -1510,7 +1510,7 @@ async fn modals_share_text_edit_bindings_kill_buffer_and_external_editor_chord()
     };
     let mut logger = None;
 
-    // MemoryEditor supports readline edits and the Ctrl+x Ctrl+e chord.
+    // MemoryEditor supports readline edits and the Ctrl+x e chord.
     let mut ed = MemoryEditorState::new_blank(_tmp.path().to_path_buf(), "demo".into());
     ed.focus = MemoryEditorField::Content;
     ed.content = TextBuffer::new("hello world".into());
@@ -1532,7 +1532,14 @@ async fn modals_share_text_edit_bindings_kill_buffer_and_external_editor_chord()
             .await
             .is_none()
     );
-    let ext = handle_modal_key(&mut app, &mut mgr, ctrl('e'), &mut logger, env).await;
+    let ext = handle_modal_key(
+        &mut app,
+        &mut mgr,
+        key(KeyCode::Char('e')),
+        &mut logger,
+        env,
+    )
+    .await;
     assert_eq!(ext, Some(TerminalExternalAction::EditMemoryEditorContent));
 
     // Permission reason_input supports Ctrl+w / Ctrl+u / Ctrl+y.

@@ -2371,7 +2371,7 @@ async fn command_minibuffer_ctrl_p_colon_esc_and_index_editing_work() {
     app.input = "keep my draft".into();
     app.cursor_chars = app.input.chars().count();
 
-    // Ctrl+x Ctrl+p opens command minibuffer while preserving unsent chat draft.
+    // Ctrl+x p opens command minibuffer while preserving unsent chat draft.
     handle_key_event(
         &mut app,
         &mut runtime_mgr,
@@ -2383,7 +2383,7 @@ async fn command_minibuffer_ctrl_p_colon_esc_and_index_editing_work() {
     handle_key_event(
         &mut app,
         &mut runtime_mgr,
-        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
         &mut logger,
         env,
     )
@@ -2407,7 +2407,7 @@ async fn command_minibuffer_ctrl_p_colon_esc_and_index_editing_work() {
     assert_eq!(app.view, AppView::Chat);
     assert_eq!(app.input, "keep my draft");
 
-    // Execute `:memories` via Ctrl+x Ctrl+p.
+    // Execute `:memories` via Ctrl+x p.
     handle_key_event(
         &mut app,
         &mut runtime_mgr,
@@ -2419,7 +2419,7 @@ async fn command_minibuffer_ctrl_p_colon_esc_and_index_editing_work() {
     handle_key_event(
         &mut app,
         &mut runtime_mgr,
-        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
         &mut logger,
         env,
     )
@@ -2558,7 +2558,7 @@ async fn command_minibuffer_ctrl_p_colon_esc_and_index_editing_work() {
     handle_key_event(
         &mut app,
         &mut runtime_mgr,
-        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+        KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
         &mut logger,
         env,
     )
@@ -4394,13 +4394,15 @@ async fn chat_readline_keys_ctrl_x_chords_and_custom_rebinds_work_end_to_end() {
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('n'), env).await;
     assert_eq!(app.input, "");
 
+    let plain = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+
     // Ctrl+x chords trigger moved actions.
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
-    let ext = send(&mut app, &mut runtime_mgr, &mut logger, ctrl('e'), env).await;
+    let ext = send(&mut app, &mut runtime_mgr, &mut logger, plain('e'), env).await;
     assert_eq!(ext, Some(TerminalExternalAction::EditChatInput));
 
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
-    let diff = send(&mut app, &mut runtime_mgr, &mut logger, ctrl('d'), env).await;
+    let diff = send(&mut app, &mut runtime_mgr, &mut logger, plain('d'), env).await;
     assert_eq!(diff, None);
     assert!(matches!(
         app.modal,
@@ -4410,11 +4412,11 @@ async fn chat_readline_keys_ctrl_x_chords_and_custom_rebinds_work_end_to_end() {
 
     let thoughts_before = app.show_thoughts;
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
-    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('t'), env).await;
+    send(&mut app, &mut runtime_mgr, &mut logger, plain('t'), env).await;
     assert_ne!(app.show_thoughts, thoughts_before);
 
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
-    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('z'), env).await;
+    send(&mut app, &mut runtime_mgr, &mut logger, plain('z'), env).await;
     assert!(matches!(
         app.modal,
         Some(crate::tui::app::ActiveModal::RewindPicker(_))
@@ -4422,10 +4424,10 @@ async fn chat_readline_keys_ctrl_x_chords_and_custom_rebinds_work_end_to_end() {
     app.modal = None;
 
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
-    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('n'), env).await;
+    send(&mut app, &mut runtime_mgr, &mut logger, plain('n'), env).await;
 
     send(&mut app, &mut runtime_mgr, &mut logger, ctrl('x'), env).await;
-    send(&mut app, &mut runtime_mgr, &mut logger, ctrl('p'), env).await;
+    send(&mut app, &mut runtime_mgr, &mut logger, plain('p'), env).await;
     assert_eq!(
         app.minibuffer.as_ref().map(|m| m.kind),
         Some(MinibufferKind::Command)

@@ -81,7 +81,7 @@ The tables below are generated from [src/rc/default.rc](../src/rc/default.rc) an
 | `F1` | `%help` | Toggle keybindings & help overlay |
 | `F2` | `%sessions` | Toggle Sessions Index |
 | `F3` | `%memories` | Toggle Memories Index |
-| `Ctrl+x Ctrl+p` | `%command-line` | Open command input |
+| `Ctrl+x p` | `%command-line` | Open command input |
 | `Ctrl+o a` | `%agent-popup` | Open ACP agent selector |
 | `Ctrl+o s` | `%sandbox-popup` | Open sandbox preset selector |
 | `Ctrl+o p` | `%permissions-popup` | Open interactive MCP permissions picker |
@@ -120,13 +120,13 @@ The tables below are generated from [src/rc/default.rc](../src/rc/default.rc) an
 | `Ctrl+o o` | `%model-popup` | Open ACP model selector |
 | `Ctrl+o r` | `%refs-popup` | Show reference repositories popup |
 | `Ctrl+o c` | `%context-popup` | Open context window usage breakdown |
-| `Ctrl+x Ctrl+t` | `%toggle show_thoughts` | Toggle thinking/reasoning blocks |
-| `Ctrl+x Ctrl+o` | `%toggle collapse_tools` | Toggle collapsed read-only tool groups |
+| `Ctrl+x t` | `%toggle show_thoughts` | Toggle thinking/reasoning blocks |
+| `Ctrl+x o` | `%toggle collapse_tools` | Toggle collapsed read-only tool groups |
 | `F4` | `%plan-popup` | Open session plans viewer |
-| `Ctrl+x Ctrl+e` | `%external-editor` | Edit prompt in $VISUAL / $EDITOR |
-| `Ctrl+x Ctrl+d` | `%diff` | View working tree git diff in modal |
-| `Ctrl+x Ctrl+z` | `%rewind-popup` | Open interactive checkpoint rewind picker |
-| `Ctrl+x Ctrl+n` | `%new-chat` | Open a new empty chat session |
+| `Ctrl+x e` | `%external-editor` | Edit prompt in $VISUAL / $EDITOR |
+| `Ctrl+x d` | `%diff` | View working tree git diff in modal |
+| `Ctrl+x z` | `%rewind-popup` | Open interactive checkpoint rewind picker |
+| `Ctrl+x n` | `%new-chat` | Open a new empty chat session |
 | `Shift+Tab` | `%cycle-mode` | Cycle to next ACP mode |
 | `Ctrl+s` | `%stash-prompt` | Stash or restore chat prompt draft |
 | `Tab` | `%focus-transcript` | Focus transcript for message selection |
@@ -157,12 +157,12 @@ The tables below are generated from [src/rc/default.rc](../src/rc/default.rc) an
 | `Ctrl+o o` | `%model-popup` | Open ACP model selector |
 | `Ctrl+o r` | `%refs-popup` | Show reference repositories popup |
 | `Ctrl+o c` | `%context-popup` | Open context window usage breakdown |
-| `Ctrl+x Ctrl+t` | `%toggle show_thoughts` | Toggle thinking/reasoning blocks |
-| `Ctrl+x Ctrl+o` | `%toggle collapse_tools` | Toggle collapsed read-only tool groups |
+| `Ctrl+x t` | `%toggle show_thoughts` | Toggle thinking/reasoning blocks |
+| `Ctrl+x o` | `%toggle collapse_tools` | Toggle collapsed read-only tool groups |
 | `F4` | `%plan-popup` | Open session plans viewer |
-| `Ctrl+x Ctrl+d` | `%diff` | View working tree git diff in modal |
-| `Ctrl+x Ctrl+z` | `%rewind-popup` | Open interactive checkpoint rewind picker |
-| `Ctrl+x Ctrl+n` | `%new-chat` | Open a new empty chat session |
+| `Ctrl+x d` | `%diff` | View working tree git diff in modal |
+| `Ctrl+x z` | `%rewind-popup` | Open interactive checkpoint rewind picker |
+| `Ctrl+x n` | `%new-chat` | Open a new empty chat session |
 | `Shift+Tab` | `%cycle-mode` | Cycle to next ACP mode |
 
 ### Sessions & Memories Index bindings

@@ -936,7 +936,7 @@ fn render_collapsed_tool_group_line(
                 format!("▸ Explored {summary} ({count} calls)"),
                 fg_style(theme.tool_title.color()).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(" (Ctrl+x Ctrl+o: expand)", fg_style(theme.ui_muted.color())),
+            Span::styled(" (Ctrl+x o: expand)", fg_style(theme.ui_muted.color())),
         ],
     )
 }

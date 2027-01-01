@@ -1078,7 +1078,7 @@ fn renders_memory_editor_modal_new_edit_and_error() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(full.contains("New Memory — devacp"), "got: {full}");
-    assert!(full.contains("Ctrl+x Ctrl+e=editor"), "got: {full}");
+    assert!(full.contains("Ctrl+x e=editor"), "got: {full}");
     assert!(full.contains("Key:"), "got: {full}");
     assert!(full.contains("Title:"), "got: {full}");
     assert!(full.contains("Tags:"), "got: {full}");
@@ -4608,10 +4608,7 @@ fn collapses_consecutive_read_only_tools_and_animates_active_tool() {
         collapsed.contains("▸ Explored 2 files, 1 search (3 calls)"),
         "got:\n{collapsed}"
     );
-    assert!(
-        collapsed.contains("Ctrl+x Ctrl+o: expand"),
-        "got:\n{collapsed}"
-    );
+    assert!(collapsed.contains("Ctrl+x o: expand"), "got:\n{collapsed}");
     assert!(!collapsed.contains("read src/a.rs"), "got:\n{collapsed}");
     assert!(!collapsed.contains("read src/b.rs"), "got:\n{collapsed}");
     assert!(!collapsed.contains("search foo"), "got:\n{collapsed}");

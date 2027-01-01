@@ -1400,7 +1400,7 @@ async fn handle_index_new(
     }
 }
 
-/// Start a brand-new empty chat session (used by `:new-chat` / Ctrl+x Ctrl+n).
+/// Start a brand-new empty chat session (used by `:new-chat` / Ctrl+x n).
 async fn handle_new_chat(
     app: &mut AppState,
     runtime_mgr: &mut RuntimeManager,
