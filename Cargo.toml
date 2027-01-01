@@ -1,9 +1,9 @@
 [package]
 name = "devacp"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.96"
-license = "GPL-2.0-or-later"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "Ratatui TUI client for ACP coding agents with an embedded git-aware MCP repository navigation server"
 default-run = "devacp"
 
@@ -25,14 +25,24 @@ members = [
 ]
 exclude = ["fuzz"]
 
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "GPL-2.0-or-later"
+
+[workspace.dependencies]
+devacp-common = { path = "crates/devacp-common", version = "0.1.0" }
+devacp-mcp-worker = { path = "crates/devacp-mcp-worker", version = "0.1.0" }
+
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 cap-std = "4"
 clap = { version = "4", features = ["derive", "env"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
-devacp-common = { path = "crates/devacp-common" }
-devacp-mcp-worker = { path = "crates/devacp-mcp-worker", features = ["schema"] }
+devacp-common = { workspace = true }
+devacp-mcp-worker = { workspace = true, features = ["schema"] }
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 grep-regex = "0.1"
