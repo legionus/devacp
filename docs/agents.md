@@ -112,7 +112,7 @@ Selecting a missing `podman` recipe in the Agent Picker (`:agent-popup`, includi
 
 ## Native Ollama Provider (`devacp-provider-ollama`)
 
-Built by default via the `provider-ollama` Cargo feature. It bridges stdio ACP v1 and HTTP MCP to Ollama's `/api/*` endpoints. Environment variables mirror CLI flags:
+Built as the standalone `devacp-provider-ollama` workspace crate (included in `make build` / `make release`). It bridges stdio ACP v1 and HTTP MCP to Ollama's `/api/*` endpoints. Environment variables mirror CLI flags:
 
 | Env Var | Default | Purpose |
 | --- | --- | --- |

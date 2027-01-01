@@ -66,9 +66,9 @@ make release
 # Install into PREFIX (default /usr/local; supports DESTDIR and LIBEXECDIR)
 sudo make install
 
-# Minimal host build without bundled SQLite or the Ollama provider (requires libsqlite3-dev)
+# Minimal devacp build without bundled SQLite (requires libsqlite3-dev)
 make worker-release
-cargo build --release --locked --no-default-features
+cargo build --release --locked -p devacp --no-default-features
 ```
 
 `devacp` locates `devacp-mcp-worker` via `DEVACP_MCP_WORKER_BIN`, next to the `devacp` binary, under the configured `LIBEXECDIR/devacp`, `/usr/libexec/devacp`, `/usr/lib/devacp`, or `$PATH`. When using the native `ollama` runtime, keep `devacp-provider-ollama` on `$PATH` or in the same directory as `devacp`.

@@ -7,7 +7,8 @@ Per-module responsibility table for `src/`. Runtime topology lives in [Architect
 | `src/lib.rs` | Library crate root: `#![forbid(unsafe_code)]`, public helpers (`cli_format`, `io_util`, `rc_lexer`, `sanitize`, `validate`), internal modules, and `run()` |
 | `src/lifecycle.rs` | Event-driven child process and Podman container exit watchers plus crash-loop `RestartBudget` |
 | `src/main.rs` | Thin binary entry point invoking `devacp::run()` |
-| `src/bin/devacp_provider_ollama.rs`, `src/provider_ollama/` | Companion native Ollama ACP v1 provider (`provider-ollama` feature) bridging stdio ACP and HTTP MCP to Ollama `/api/*` |
+| `crates/devacp-common/` | Shared pure-Rust helpers (`io_util`, `sanitize`, `validate`, pure `util`) with zero C dependencies |
+| `crates/devacp-provider-ollama/` | Standalone native Ollama ACP v1 provider binary (`reqwest`/`rustls` isolated from host `devacp`) bridging stdio ACP and HTTP MCP to Ollama `/api/*` |
 | `src/fuzz_hooks.rs` | Feature-gated (`fuzzing`) facade exposing internal security-boundary and rendering parsers to `fuzz/` |
 | `src/cli.rs` | CLI parsing, subcommands (`new`, `mcp-serve`, `check`, `login`, `sessions`, `memory`, `ws`, `sandbox`, `agent`, `system`), signal handling |
 | `src/cli_format.rs` | `--format` placeholder template parser and renderer for CLI list/report commands |
@@ -15,7 +16,7 @@ Per-module responsibility table for `src/`. Runtime topology lives in [Architect
 | `src/container_image.rs` | Shared Podman `Containerfile` rendering, temporary build context, and auto-built MCP worker image caching |
 | `src/rc/` | Mutt-style lexer, parser (glob `source`, named blocks), typed option registry, `%`-commands, `CommandTable`, built-in `default.rc` |
 | `src/keybindings.rs` | Context-aware `KeyMap` (`chat`, `transcript`, `index`, `memories`, `global`) and `ChordMatcher` |
-| `crates/devacp-mcp-worker/` | Standalone static-musl-friendly MCP worker crate & binary (`repo`, `refs`, `skills`, `symbols`, `edit`, `tool_display`, `tools`, `protocol`, `sanitize`, `io_util`, `validate`, pure `util`, hand-rolled CLI) |
+| `crates/devacp-mcp-worker/` | Standalone static-musl-friendly MCP worker crate & binary (`repo`, `refs`, `skills`, `symbols`, `edit`, `tool_display`, `tools`, `protocol`, hand-rolled CLI) |
 | `src/worktree.rs` | `git worktree` helpers backing `devacp ws` |
 | `src/agents/` | Built-in ACP recipes, availability probing, and Podman image build/upgrade (`devacp agent`) |
 | `src/sandbox/` | Drivers (`podman`, `qemu`, `ssh`), pure-Rust ISO 9660 seed builder, lifecycle, background job registry |
