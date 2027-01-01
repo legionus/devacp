@@ -16,8 +16,8 @@ Practical, reference-oriented guides for `devacp`. Start with the TUI and config
 | [Architecture](architecture.md) | Isolation model (repo × env × agent), isolated MCP worker, MCP transport overview, message flow |
 | [TUI Guide](tui.md) | 4-band layout, chat input (`@path`, `/<skill>`, `!<cmd>`, queueing), minibuffer, filter syntax, modals, handoff |
 | [Keybindings & Commands](keybindings.md) | `bind`/`command` syntax, context resolution, generated default keybindings and `%`-commands |
-| [Agents](agents.md) | `host`/`podman`/`ssh`/`ollama` runtimes, `agent { ... }` options, built-in ACP recipes, `Containerfile` builds, stock presets |
-| [Sandboxes](sandboxes.md) | `local`/`podman`/`qemu`/`ssh` drivers, `sandbox { ... }` options, `prepare` caching, QEMU OS/arch matrix, `sandbox-allow`, stock presets |
+| [Agents](agents.md) | `podman`/`ssh`/`ollama` runtimes, `agent { ... }` options, built-in ACP recipes, `Containerfile` builds, stock presets |
+| [Sandboxes](sandboxes.md) | `podman`/`qemu`/`ssh` drivers, `sandbox { ... }` options, `prepare` caching, QEMU OS/arch matrix, `sandbox-allow`, stock presets |
 | [Configuration](configuration.md) | `devacprc` discovery, directives, top-level `set` options, `project { ... }`, `ref add`, `sandbox-allow` |
 | [CLI Reference](cli.md) | TUI flags, subcommands, `--format` placeholders, `system df` / `prune` categories |
 | [MCP Server & Tools](mcp.md) | Streamable HTTP / stdio transports, security invariants, unified output format, tool table & limits, loop guard |

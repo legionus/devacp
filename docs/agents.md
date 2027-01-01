@@ -131,7 +131,7 @@ Built by default via the `provider-ollama` Cargo feature. It bridges stdio ACP v
 | Preset | File | Runtime | Command / Target |
 | --- | --- | --- | --- |
 | `agy` | `config/agents/antigravity.rc` | `podman` | `localhost/devacp-agent-agy:latest` (`agy acp`, login: `acp --login`) |
-| `claude` | `config/agents/claude.rc` | `podman` | `localhost/devacp-agent-claude:latest` (`claude-acp`) |
+| `claude` | `config/agents/claude.rc` | `podman` | `localhost/devacp-agent-claude:latest` (`claude-agent-acp`) |
 | `codex` | `config/agents/codex.rc` | `podman` | `localhost/devacp-agent-codex:latest` (`codex-acp`) |
 | `ollama` | `config/agents/ollama.rc` | `ollama` | `http://127.0.0.1:11434` |
 | `opencode` | `config/agents/opencode.rc` | `podman` | `ghcr.io/anomalyco/opencode:latest` (`opencode acp`) |

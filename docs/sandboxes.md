@@ -98,7 +98,7 @@ Block directives:
 | Preset | File | Driver | Target |
 | --- | --- | --- | --- |
 | `fedora` | `config/sandboxes/fedora.rc` | `podman` | `registry.fedoraproject.org/fedora:latest` (`network = none`) |
-| `ubuntu-latest` | `config/sandboxes/ubuntu-latest.rc` | `podman` | `docker.io/library/ubuntu:latest` (`network = host`) |
+| `ubuntu-latest` | `config/sandboxes/ubuntu-latest.rc` | `podman` | `docker.io/library/ubuntu:latest` (`network = none`) |
 | `ubuntu-vm` | `config/sandboxes/ubuntu-vm.rc` | `qemu` | Ubuntu 26.04 LTS `linux/amd64` |
 | `ubuntu-vm-arm64` | `config/sandboxes/ubuntu-vm-arm64.rc` | `qemu` | Ubuntu 26.04 LTS `linux/arm64` |
 | `ubuntu-vm-riscv64` | `config/sandboxes/ubuntu-vm-riscv64.rc` | `qemu` | Ubuntu 26.04 LTS `linux/riscv64` |

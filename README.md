@@ -51,21 +51,43 @@ See [docs/architecture.md](docs/architecture.md) for the full isolation model, p
 | Optional runtimes | QEMU + `virtiofsd` (Linux/FreeBSD VMs), OpenSSH (remote hosts & VM access), Ollama (local provider binary) |
 | System SQLite | `libsqlite3-dev` only when building with `--no-default-features` (bundled by default) |
 
+## Installation
+
+### Prebuilt binaries
+
+Download a release archive from [GitHub Releases](https://github.com/legionus/devacp/releases) and place `devacp` (plus `devacp-provider-ollama` if using the native Ollama runtime) in a directory on `$PATH` (for example `~/.local/bin` or `/usr/local/bin`).
+
+### From source (Cargo)
+
+```bash
+# Install devacp and devacp-provider-ollama into ~/.cargo/bin
+cargo install --path . --locked
+
+# Or build release binaries into target/release/
+cargo build --release --locked
+
+# Minimal build without bundled SQLite or the Ollama provider (requires libsqlite3-dev)
+cargo build --release --locked --no-default-features
+```
+
+When using the native `ollama` runtime, keep `devacp-provider-ollama` on `$PATH` or in the same directory as `devacp`.
+
+### Configuration (optional)
+
+`devacp` works zero-config out of the box. To start from the stock presets (`agents/`, `sandboxes/`, `theme.rc`), copy [config/](config/) to `${XDG_CONFIG_HOME:-~/.config}/devacp/` (or `/usr/share/devacp/`).
+
 ## Quick Start
 
 ```bash
-# Build
-cargo build --release --locked
-
 # Open the TUI cockpit inside a git repository
-./target/release/devacp
+devacp
 
 # Inspect built-in ACP recipes and optionally build a Podman agent image
-./target/release/devacp agent list
-./target/release/devacp agent build opencode
+devacp agent list
+devacp agent build opencode
 
 # Verify ACP handshake, MCP attachment, and optional sandbox
-./target/release/devacp check --agent opencode --repo .
+devacp check --agent opencode --repo .
 ```
 
 ## Documentation

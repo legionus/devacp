@@ -1,9 +1,9 @@
 sandbox ubuntu-latest {
-    set description = "Ubuntu (latest) podman sandbox"
+    set description = "Clean Ubuntu Linux Podman build sandbox (network disabled)"
     set driver = "podman"
     set image = "docker.io/library/ubuntu:latest"
     set mount = "rw"
-    set network = "host"
+    set network = "none"
     set commit_changes = true
     set auto_pull = true
 }
