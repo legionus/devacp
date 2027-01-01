@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-/// Name of the native Ollama ACP provider binary built with `--features provider-ollama`.
+/// Name of the standalone native Ollama ACP provider binary (`crates/devacp-provider-ollama`).
 pub(crate) const OLLAMA_PROVIDER_BIN: &str = "devacp-provider-ollama";
 
 /// Default Podman network mode for containerized ACP agents (`host` allows
@@ -70,7 +70,7 @@ pub(crate) fn build_ollama_launch_spec(
 ) -> Result<AgentLaunchSpec> {
     let program = resolve_ollama_provider_binary(preset).ok_or_else(|| {
         anyhow!(
-            "Ollama provider binary '{OLLAMA_PROVIDER_BIN}' for agent '{agent_label}' was not found; build with '--features provider-ollama' (enabled by default) or set 'command'"
+            "Ollama provider binary '{OLLAMA_PROVIDER_BIN}' for agent '{agent_label}' was not found; build with 'make build' (or 'cargo build -p devacp-provider-ollama') or set 'command'"
         )
     })?;
     Ok(build_ollama_launch_spec_with_program(

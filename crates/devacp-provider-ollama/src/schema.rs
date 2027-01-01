@@ -99,5 +99,5 @@ fn resolve_node(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/provider_ollama_schema.rs"]
+#[path = "../../../tests/unit/provider_ollama_schema.rs"]
 mod tests;

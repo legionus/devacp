@@ -36,10 +36,10 @@ worker-release:
 	install -m 0755 target/$(WORKER_TARGET)/release/devacp-mcp-worker target/release/devacp-mcp-worker
 
 build: worker
-	DEVACP_LIBEXEC_DIR="$(DEVACP_LIBEXEC_DIR)" $(CARGO) build $(CARGO_FLAGS)
+	DEVACP_LIBEXEC_DIR="$(DEVACP_LIBEXEC_DIR)" $(CARGO) build -p devacp -p devacp-provider-ollama $(CARGO_FLAGS)
 
 release: worker-release
-	DEVACP_LIBEXEC_DIR="$(DEVACP_LIBEXEC_DIR)" $(CARGO) build --release $(CARGO_FLAGS)
+	DEVACP_LIBEXEC_DIR="$(DEVACP_LIBEXEC_DIR)" $(CARGO) build --release -p devacp -p devacp-provider-ollama $(CARGO_FLAGS)
 
 check:
 	python3 contrib/check-rules.py

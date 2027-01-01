@@ -183,7 +183,7 @@ jobs:
           python3 contrib/coverage-summary.py coverage-summary.json \
             --floor "$COVERAGE_FAIL_UNDER_LINES" \
             --repo-root "$PWD" \
-            --suites "unit (lib + devacp-provider-ollama), e2e_cli, podman-e2e (sandbox, opencode-http)" \
+            --suites "unit (workspace), e2e_cli, podman-e2e (sandbox, opencode-http)" \
             --github-annotations
           cargo llvm-cov report --summary-only --fail-under-lines "$COVERAGE_FAIL_UNDER_LINES"
 
@@ -295,7 +295,7 @@ jobs:
           file target/release/devacp-mcp-worker | grep -Eq 'static(-pie|ally) linked'
           # Hardening: keep debug assertions on for CI release builds so
           # overflow/contract violations surface instead of wrapping silently.
-          RUSTFLAGS="-C debug-assertions=on" cargo build --release --locked
+          RUSTFLAGS="-C debug-assertions=on" cargo build --release --locked -p devacp -p devacp-provider-ollama
 
   podman-e2e:
     name: Podman E2E (${{ matrix.e2e }})

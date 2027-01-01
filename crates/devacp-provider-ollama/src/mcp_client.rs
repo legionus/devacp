@@ -6,7 +6,7 @@
 //! responses carrying `notifications/progress` frames during long tool calls
 //! or approval waits.
 
-use super::schema::normalize_tool_schema;
+use crate::schema::normalize_tool_schema;
 use anyhow::{Context, Result, anyhow};
 use futures_util::StreamExt;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
@@ -529,5 +529,5 @@ async fn read_sse_jsonrpc_response(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/provider_ollama_mcp_client.rs"]
+#[path = "../../../tests/unit/provider_ollama_mcp_client.rs"]
 mod tests;

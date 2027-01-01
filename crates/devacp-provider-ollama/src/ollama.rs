@@ -872,5 +872,5 @@ fn process_chat_line(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/provider_ollama_ollama.rs"]
+#[path = "../../../tests/unit/provider_ollama_ollama.rs"]
 mod tests;

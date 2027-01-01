@@ -2,14 +2,14 @@
 
 //! ACP v1 JSON-RPC 2.0 server over stdio for `devacp-provider-ollama`.
 
-use super::agent_loop::{SessionState, prompt_blocks_to_text, run_prompt_turn};
-use super::mcp_client::McpHttpClient;
-use super::ollama::{
+use crate::agent_loop::{SessionState, prompt_blocks_to_text, run_prompt_turn};
+use crate::mcp_client::McpHttpClient;
+use crate::ollama::{
     OllamaClient, OllamaModelInfo, OllamaTagModel, build_thinking_choices,
     default_thinking_choice_id, resolve_effective_num_ctx,
 };
 use anyhow::{Context, Result, anyhow};
-use devacp::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
+use devacp_common::io_util::{BoundedReadError, MAX_LINE_BYTES, read_bounded_line};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -850,5 +850,5 @@ async fn apply_config_option(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/provider_ollama_acp_server.rs"]
+#[path = "../../../tests/unit/provider_ollama_acp_server.rs"]
 mod tests;

@@ -607,7 +607,6 @@ dependencies = [
  "pulldown-cmark",
  "ratatui",
  "regex",
- "reqwest",
  "rusqlite",
  "schemars",
  "serde",
@@ -670,6 +669,24 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+ "uuid",
+]
+
+[[package]]
+name = "devacp-provider-ollama"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "devacp-common",
+ "futures-util",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 

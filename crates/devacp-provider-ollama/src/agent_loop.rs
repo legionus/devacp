@@ -2,8 +2,8 @@
 
 //! Agentic tool-calling loop, system prompt construction, and context pruning.
 
-use super::mcp_client::{McpCallError, McpHttpClient, McpToolDef};
-use super::ollama::{
+use crate::mcp_client::{McpCallError, McpHttpClient, McpToolDef};
+use crate::ollama::{
     OllamaChatRequest, OllamaClient, OllamaMessage, OllamaModelInfo, OllamaTagModel,
     OllamaToolCall, StreamDelta, resolve_thinking_wire_value,
 };
@@ -617,5 +617,5 @@ pub(crate) async fn run_prompt_turn(
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/provider_ollama_agent_loop.rs"]
+#[path = "../../../tests/unit/provider_ollama_agent_loop.rs"]
 mod tests;

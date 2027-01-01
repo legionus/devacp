@@ -2176,7 +2176,7 @@ async fn activate_agent_picker_entry(
             subtitle: "devacp-provider-ollama not found".to_string(),
             body: format!(
                 "The native Ollama ACP provider binary `{}` was not found next to `devacp` or in $PATH.\n\n\
-                 Rebuild with the default `provider-ollama` feature enabled:\n\n  cargo build --release --features provider-ollama\n\n\
+                 Build the standalone `devacp-provider-ollama` crate:\n\n  make release\n  # or: cargo build --release -p devacp-provider-ollama\n\n\
                  Or set `set command = \"/path/to/devacp-provider-ollama\"` in the preset.",
                 crate::acp::launcher::OLLAMA_PROVIDER_BIN
             ),

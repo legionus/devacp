@@ -6,8 +6,8 @@
 //! tools strictly over the attached HTTP MCP server, and drives Ollama's native
 //! `/api/tags`, `/api/show`, and streaming `/api/chat` endpoints.
 
-// Module-private: the parent `provider_ollama` module is private to the
-// binary crate; `pub` items here were unreachable-public.
+#![forbid(unsafe_code)]
+
 mod acp_server;
 mod agent_loop;
 mod cli;
@@ -21,7 +21,8 @@ use cli::ProviderCli;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
 
-pub(crate) async fn run_main() -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
     let args = ProviderCli::parse();
     let cfg = args.into_config()?;
 

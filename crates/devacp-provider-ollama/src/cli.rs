@@ -4,7 +4,7 @@
 
 use anyhow::{Result, anyhow};
 use clap::Parser;
-use devacp::validate::{
+use devacp_common::validate::{
     is_valid_env_var_name, normalize_http_url, validate_no_control_chars, validate_safe_token,
     validate_temperature, validate_thinking_level,
 };
@@ -148,5 +148,5 @@ impl ProviderCli {
 }
 
 #[cfg(test)]
-#[path = "../../tests/unit/provider_ollama_cli.rs"]
+#[path = "../../../tests/unit/provider_ollama_cli.rs"]
 mod tests;

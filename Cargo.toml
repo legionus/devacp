@@ -11,19 +11,18 @@ default-run = "devacp"
 name = "devacp"
 path = "src/main.rs"
 
-[[bin]]
-name = "devacp-provider-ollama"
-path = "src/bin/devacp_provider_ollama.rs"
-required-features = ["provider-ollama"]
-
 [features]
-default = ["bundled-sqlite", "provider-ollama"]
+default = ["bundled-sqlite"]
 bundled-sqlite = ["rusqlite/bundled"]
-provider-ollama = ["dep:reqwest"]
 fuzzing = []
 
 [workspace]
-members = [".", "crates/devacp-common", "crates/devacp-mcp-worker"]
+members = [
+    ".",
+    "crates/devacp-common",
+    "crates/devacp-mcp-worker",
+    "crates/devacp-provider-ollama",
+]
 exclude = ["fuzz"]
 
 [dependencies]
@@ -43,7 +42,6 @@ nucleo-matcher = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm", "layout-cache"] }
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json", "stream"], optional = true }
 rusqlite = { version = "0.44", default-features = false }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

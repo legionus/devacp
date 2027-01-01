@@ -124,9 +124,13 @@ for p in sorted((ROOT / "tests" / "unit").glob("*.rs")):
     if f"tests/unit/{p.name}" not in src_text:
         err(f"tests/unit/{p.name}", "orphan unit test file (link it from src via #[path])")
 
-# 8. Clean stdout in src/mcp/ and crates/devacp-mcp-worker/src/: no print!/println!/dbg! macros (AGENTS.md §3.6).
+# 8. Clean stdout in src/mcp/, devacp-mcp-worker, and devacp-provider-ollama: no print!/println!/dbg! macros (AGENTS.md §3.6).
 stdout_macro_re = re.compile(r"\b(print|println|dbg)!")
-clean_stdout_roots = [ROOT / "src" / "mcp", ROOT / "crates" / "devacp-mcp-worker" / "src"]
+clean_stdout_roots = [
+    ROOT / "src" / "mcp",
+    ROOT / "crates" / "devacp-mcp-worker" / "src",
+    ROOT / "crates" / "devacp-provider-ollama" / "src",
+]
 for p in src_rs:
     if not any(p.is_relative_to(base) for base in clean_stdout_roots):
         continue
