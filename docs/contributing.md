@@ -38,6 +38,7 @@ Matches `.github/workflows/ci.yml` and [AGENTS.md](../AGENTS.md):
 
 | Check | Command | Notes |
 | --- | --- | --- |
+| Toolchain setup | `make setup` | Installs `<arch>-unknown-linux-musl` target, `rustfmt`, and `clippy` via `rustup`; checks `musl-gcc` |
 | Build (with static worker) | `make build` / `make release` | Builds host binaries + static `musl` `devacp-mcp-worker` into `target/<profile>/` |
 | Rules & doc sync | `python3 contrib/check-rules.py` | SPDX, test layout, lints, theme/config/block/status-bar/preset/docs sync, generated blocks |
 | Formatting | `cargo fmt --all -- --check` | Must be clean |

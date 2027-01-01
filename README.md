@@ -60,6 +60,9 @@ Download a release archive from [GitHub Releases](https://github.com/legionus/de
 ### From source (Makefile / Cargo)
 
 ```bash
+# One-time rustup target & component setup (musl target, rustfmt, clippy)
+make setup
+
 # Build host binaries (devacp, devacp-provider-ollama) and static musl devacp-mcp-worker
 make release
 

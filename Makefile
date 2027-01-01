@@ -13,6 +13,8 @@ DESTDIR ?=
 
 CARGO ?= cargo
 CARGO_FLAGS ?= --locked
+RUSTUP ?= rustup
+RUST_COMPONENTS ?= rustfmt clippy
 DEVACP_LIBEXEC_DIR := $(LIBEXECDIR)/devacp
 
 ifneq ($(shell command -v $(WORKER_CC) 2>/dev/null),)
@@ -21,16 +23,44 @@ else
 WORKER_CC_ENV :=
 endif
 
-.PHONY: all build release worker worker-release check test install clean
+.PHONY: all setup check-worker-target build release worker worker-release check test install clean
 
 all: build
 
-worker:
+setup:
+	@command -v "$(RUSTUP)" >/dev/null 2>&1 || { \
+		echo "error: '$(RUSTUP)' not found in PATH; install rustup or provide the '$(WORKER_TARGET)' std target manually" >&2; \
+		exit 1; \
+	}
+	@if ! "$(RUSTUP)" target list --installed | grep -qxF "$(WORKER_TARGET)"; then \
+		"$(RUSTUP)" target add "$(WORKER_TARGET)"; \
+	fi
+	@installed_components="$$("$(RUSTUP)" component list --installed)"; \
+	for comp in $(RUST_COMPONENTS); do \
+		if ! printf '%s\n' "$$installed_components" | grep -q -e "^$${comp}$$" -e "^$${comp}-"; then \
+			"$(RUSTUP)" component add "$$comp"; \
+		fi; \
+	done
+	@if ! command -v "$(WORKER_CC)" >/dev/null 2>&1; then \
+		echo "warning: '$(WORKER_CC)' not found in PATH; install musl-tools (Debian/Ubuntu) or musl-gcc (Fedora/ALT) for compiling C dependencies statically" >&2; \
+	fi
+
+check-worker-target:
+	@if command -v "$(RUSTUP)" >/dev/null 2>&1; then \
+		if installed="$$("$(RUSTUP)" target list --installed 2>/dev/null)"; then \
+			if ! printf '%s\n' "$$installed" | grep -qxF "$(WORKER_TARGET)"; then \
+				echo "error: Rust target '$(WORKER_TARGET)' is not installed; run 'make setup' (or '$(RUSTUP) target add $(WORKER_TARGET)')" >&2; \
+				exit 1; \
+			fi; \
+		fi; \
+	fi
+
+worker: check-worker-target
 	$(WORKER_CC_ENV) $(CARGO) build -p devacp-mcp-worker --target $(WORKER_TARGET) $(CARGO_FLAGS)
 	install -d target/debug
 	install -m 0755 target/$(WORKER_TARGET)/debug/devacp-mcp-worker target/debug/devacp-mcp-worker
 
-worker-release:
+worker-release: check-worker-target
 	$(WORKER_CC_ENV) $(CARGO) build --release -p devacp-mcp-worker --target $(WORKER_TARGET) $(CARGO_FLAGS)
 	install -d target/release
 	install -m 0755 target/$(WORKER_TARGET)/release/devacp-mcp-worker target/release/devacp-mcp-worker
