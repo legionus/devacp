@@ -692,3 +692,61 @@ async fn sandbox_reconnect_and_switch_reject_while_generating_in_index_view() {
             .is_some_and(|m| m.contains("Wait for generation"))
     );
 }
+
+#[tokio::test]
+async fn switch_agent_preset_retries_error_state_and_preserves_pending_new_session() {
+    let (_repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[]);
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    mgr.presets.insert(
+        "ollama-native".into(),
+        crate::config::AgentPreset::ollama_cmd("/bin/false", Vec::new()),
+    );
+    mgr.set_active_agent("ollama-native".into(), mgr.presets["ollama-native"].clone());
+    mgr.state = RuntimeState::Error {
+        repo_root: repo.root.clone(),
+    };
+    app.repo = repo.clone();
+    app.view = crate::tui::index::AppView::Chat;
+
+    // Selecting the same failed agent triggers reconnect rather than a no-op notice.
+    switch_agent_preset("ollama-native", &mut app, &mut mgr, &mut logger, env).await;
+    assert!(matches!(mgr.state, RuntimeState::Connecting { .. }));
+    assert!(matches!(
+        mgr.pending_action,
+        Some(PendingChatAction::ContinueCurrentSession(_))
+    ));
+
+    // After clearing active agent with a pending NewSession, picking an agent
+    // preserves NewSession instead of converting it to ContinueCurrentSession.
+    mgr.close_active_session_and_shutdown(&mut app, &mut logger, false)
+        .await;
+    crate::tui::runner::actions::clear_agent_selection(&mut app, &mut mgr);
+    mgr.pending_start_repo = Some(repo);
+    mgr.pending_action = Some(PendingChatAction::NewSession {
+        parent_session_id: None,
+        replay_context: None,
+        title: String::new(),
+    });
+    switch_agent_preset("ollama-native", &mut app, &mut mgr, &mut logger, env).await;
+    assert!(matches!(mgr.state, RuntimeState::Connecting { .. }));
+    assert!(matches!(
+        mgr.pending_action,
+        Some(PendingChatAction::NewSession { .. })
+    ));
+
+    mgr.close_active_session_and_shutdown(&mut app, &mut logger, false)
+        .await;
+}

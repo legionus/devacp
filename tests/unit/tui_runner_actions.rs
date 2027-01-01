@@ -483,3 +483,330 @@ fn drain_attach_meta_updates_preserves_non_replay_events_and_filters_replay() {
         ChatItem::AssistantMessage { text, .. } if text.contains("replayed")
     )));
 }
+
+const MOCK_OLLAMA_CONNECT_FAIL_SCRIPT: &str = concat!(
+    "while IFS= read -r line; do\n",
+    "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n",
+    "  case \"$line\" in\n",
+    "    *initialize*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}}\\n' \"$id\" ;;\n",
+    "    *session/new*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"error\":{\"code\":-32603,\"message\":\"Failed to connect to Ollama at http://127.0.0.1:11434/api/tags\"}}\\n' \"$id\" ;;\n",
+    "    *) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\\n' \"$id\" ;;\n",
+    "  esac\n",
+    "done\n",
+);
+
+fn make_saved_session_for_repo(store: &SessionStore, repo: &RepoContext, id: &str, agent: &str) {
+    let mut sl = SessionLogger::create_new(
+        store,
+        &CreateSessionParams {
+            id: id.into(),
+            parent_session_id: None,
+            repo_root: repo.root.to_string_lossy().into_owned(),
+            repo_name: repo.repo_name(),
+            git_branch: repo.branch.clone().unwrap_or_default(),
+            agent: agent.into(),
+            model: "m1".into(),
+            mode: "build".into(),
+            sandbox: String::new(),
+            acp_session_id: "acp-old".into(),
+            title: "Prev".into(),
+            ts: 1_700_000_000,
+        },
+    )
+    .unwrap();
+    sl.append(&SessionRecord::UserMessage {
+        ts: 1_700_000_001,
+        text: "hello".into(),
+    })
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn attach_existing_ollama_failure_then_new_chat_opens_agent_picker() {
+    let (_repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[("README.md", "hi\n")]);
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    attach_mock_acp_runtime(
+        _tmp.path(),
+        repo.clone(),
+        &mut mgr,
+        MOCK_OLLAMA_CONNECT_FAIL_SCRIPT,
+    )
+    .await;
+    app.repo = repo.clone();
+    mgr.agent_label = "ollama-native".into();
+    if let RuntimeState::Ready(rt) = &mut mgr.state {
+        rt.agent_label = "ollama-native".into();
+    }
+    let sid = "1700000000-ollama01";
+    make_saved_session_for_repo(&store, &repo, sid, "ollama-native");
+    let loaded = store.load_session(sid).unwrap();
+
+    run_pending_chat_action(
+        PendingChatAction::AttachExisting {
+            loaded: Box::new(loaded),
+        },
+        &mut app,
+        &mut mgr,
+        &mut logger,
+        env,
+    )
+    .await;
+
+    assert!(app.items.iter().any(|i| matches!(
+        i,
+        ChatItem::SystemNotice(m) if m.contains("Failed to create ACP session:") && m.contains("127.0.0.1:11434")
+    )));
+    assert!(matches!(mgr.state, RuntimeState::Error { .. }));
+    assert!(!mgr.has_active_agent());
+    assert!(app.agent_status.starts_with("error:"));
+    assert!(mgr.active_preset().is_some());
+
+    // Starting a new chat after the failed Ollama session clears the old chat,
+    // resets the active agent, and opens the agent picker.
+    app.view = crate::tui::index::AppView::Index;
+    start_new_chat_session(repo.clone(), &mut app, &mut mgr, &mut logger, env).await;
+    assert_eq!(app.view, AppView::Chat);
+    assert!(app.devacp_session_id.is_none());
+    assert!(mgr.active_preset().is_none());
+    assert!(app.agent_label.is_empty());
+    assert_eq!(app.agent_status, "select agent");
+    assert_eq!(
+        mgr.pending_start_repo.as_ref().map(|r| &r.root),
+        Some(&repo.root)
+    );
+    assert!(matches!(
+        mgr.pending_action,
+        Some(PendingChatAction::NewSession { .. })
+    ));
+    assert!(matches!(
+        app.modal,
+        Some(crate::tui::app::ActiveModal::AgentPicker { .. })
+    ));
+    assert!(app.agent_probe_requested);
+    assert_eq!(app.items.len(), 1);
+    assert!(matches!(
+        app.items.first(),
+        Some(ChatItem::SystemNotice(m)) if m == "Select an ACP agent to start..."
+    ));
+}
+
+#[tokio::test]
+async fn start_new_chat_session_without_active_agent_opens_chat_and_picker() {
+    let (_repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[("README.md", "hi\n")]);
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    mgr.clear_active_agent();
+    app.view = crate::tui::index::AppView::Index;
+    app.items.push(ChatItem::user("stale message".into()));
+    app.devacp_session_id = Some("1700000000-stale001".into());
+
+    start_new_chat_session(repo.clone(), &mut app, &mut mgr, &mut logger, env).await;
+
+    assert_eq!(app.view, AppView::Chat);
+    assert!(app.devacp_session_id.is_none());
+    assert!(mgr.active_preset().is_none());
+    assert!(app.agent_label.is_empty());
+    assert_eq!(app.agent_status, "select agent");
+    assert_eq!(
+        mgr.pending_start_repo.as_ref().map(|r| &r.root),
+        Some(&repo.root)
+    );
+    assert!(matches!(
+        mgr.pending_action,
+        Some(PendingChatAction::NewSession { .. })
+    ));
+    assert!(matches!(
+        app.modal,
+        Some(crate::tui::app::ActiveModal::AgentPicker { .. })
+    ));
+    assert!(app.agent_probe_requested);
+    assert!(app.items.iter().any(|i| matches!(
+        i,
+        ChatItem::SystemNotice(m) if m == "Select an ACP agent to start..."
+    )));
+    assert!(app.items.iter().all(|i| !matches!(
+        i,
+        ChatItem::UserMessage { text, .. } if text == "stale message"
+    )));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn start_new_chat_session_ready_session_new_failure_clears_chat_and_opens_picker() {
+    let (_repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[("README.md", "hi\n")]);
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    attach_mock_acp_runtime(
+        _tmp.path(),
+        repo.clone(),
+        &mut mgr,
+        MOCK_OLLAMA_CONNECT_FAIL_SCRIPT,
+    )
+    .await;
+    app.repo = repo.clone();
+    app.items.push(ChatItem::user("old chat".into()));
+    app.devacp_session_id = Some("1700000000-oldchat1".into());
+
+    start_new_chat_session(repo.clone(), &mut app, &mut mgr, &mut logger, env).await;
+
+    assert_eq!(app.view, AppView::Chat);
+    assert!(app.devacp_session_id.is_none());
+    assert!(matches!(mgr.state, RuntimeState::Idle));
+    assert!(mgr.active_preset().is_none());
+    assert!(app.agent_label.is_empty());
+    assert_eq!(app.agent_status, "select agent");
+    assert!(matches!(
+        mgr.pending_action,
+        Some(PendingChatAction::NewSession { .. })
+    ));
+    assert!(matches!(
+        app.modal,
+        Some(crate::tui::app::ActiveModal::AgentPicker { .. })
+    ));
+    assert!(app.items.iter().any(|i| matches!(
+        i,
+        ChatItem::SystemNotice(m) if m.contains("Failed to create ACP session:")
+    )));
+    assert!(app.items.iter().any(|i| matches!(
+        i,
+        ChatItem::SystemNotice(m) if m == "Select an ACP agent to start..."
+    )));
+    assert!(app.items.iter().all(|i| !matches!(
+        i,
+        ChatItem::UserMessage { text, .. } if text == "old chat"
+    )));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn continue_current_session_non_auth_failure_errors_and_restores_prompt() {
+    let (_repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[("README.md", "hi\n")]);
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    attach_mock_acp_runtime(
+        _tmp.path(),
+        repo.clone(),
+        &mut mgr,
+        MOCK_OLLAMA_CONNECT_FAIL_SCRIPT,
+    )
+    .await;
+    app.repo = repo;
+    app.input.clear();
+
+    run_pending_chat_action(
+        PendingChatAction::ContinueCurrentSession(Box::new(
+            crate::tui::runner::ContinueSessionParams {
+                was_persisted: false,
+                deferred_tags: Vec::new(),
+                handoff_from_agent: None,
+                restore_mode: None,
+                restore_model: None,
+                resume_acp_session_id: None,
+                auto_send_prompt: Some("retry me".into()),
+            },
+        )),
+        &mut app,
+        &mut mgr,
+        &mut logger,
+        env,
+    )
+    .await;
+
+    assert!(matches!(mgr.state, RuntimeState::Error { .. }));
+    assert!(app.agent_status.starts_with("error:"));
+    assert_eq!(app.input, "retry me");
+}
+
+#[tokio::test]
+async fn open_existing_session_missing_agent_without_active_agent_opens_picker() {
+    let (_repo_dir, repo) = crate::test_support::init_git_repo_ctx(&[("README.md", "hi\n")]);
+    let (_tmp, store, mut app, mut mgr) = setup_runner_harness();
+    let sess_cfg = SessionsConfig::default();
+    let mem_cfg = MemoryConfig::default();
+    let sandboxes = BTreeMap::new();
+    let env = RunnerEnv {
+        store: &store,
+        sess_cfg: &sess_cfg,
+        mem_cfg: &mem_cfg,
+        initial_defaults: &EMPTY_INITIAL_DEFAULTS,
+        interactive_shell: None,
+        sandboxes: &sandboxes,
+    };
+    let mut logger = None;
+
+    mgr.clear_active_agent();
+    let sid = "1700000000-missag01";
+    make_saved_session_for_repo(&store, &repo, sid, "deleted-agent");
+
+    open_existing_session(sid, &mut app, &mut mgr, &mut logger, env).await;
+
+    assert_eq!(app.view, AppView::Chat);
+    assert_eq!(app.devacp_session_id.as_deref(), Some(sid));
+    assert_eq!(app.agent_status, "select agent");
+    assert!(matches!(
+        mgr.pending_action,
+        Some(PendingChatAction::AttachExisting { .. })
+    ));
+    assert!(matches!(
+        app.modal,
+        Some(crate::tui::app::ActiveModal::AgentPicker { .. })
+    ));
+    assert!(app.items.iter().any(|i| matches!(
+        i,
+        ChatItem::SystemNotice(m) if m.contains("select an agent to continue.")
+    )));
+    assert!(app.items.iter().any(|i| matches!(
+        i,
+        ChatItem::SystemNotice(m) if m == "Select an ACP agent to start..."
+    )));
+}
