@@ -16,7 +16,7 @@ Applies to `devacp` and `devacp new` (common agent/MCP flags also apply to `deva
 | `--mcp-access <readonly\|edit>` | TUI, `check`, `mcp-serve` | Override `mcp_access` |
 | `--mcp-bind <ADDR>` | TUI, `check` | Override `mcp_bind` (default `127.0.0.1:0`) |
 | `--mcp-advertise-url <URL>` | TUI, `check` | Override `mcp_advertise_url` (supports `{port}`) |
-| `--mcp-isolate-image <IMAGE>` | TUI, `check`, `mcp-serve` | Override `mcp_isolate_image` (auto-builds `localhost/devacp-mcp-worker:<hash>` with `git` when unset) |
+| `--mcp-isolate-image <IMAGE>` | TUI, `check`, `mcp-serve` | Override `mcp_isolate_image` (auto-builds `localhost/devacp-mcp-worker:<hash>` from Alpine with `git` when unset) |
 | `--mode <MODE>` | TUI | Initial ACP mode (e.g. `default`, `accept-edits`, `auto`, `plan`) |
 | `--resume [ID]` | TUI | Resume saved session (latest matching session if `ID` omitted) |
 | `--index` | TUI | Start in the Sessions & Memories Index |

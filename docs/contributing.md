@@ -5,17 +5,19 @@ All mandatory engineering, security, licensing, lint, and commit rules are defin
 ## Layout
 
 ```text
-src/            Application and library modules (no inline test bodies)
-tests/unit/     Unit tests linked from src/ via #[path = "..."]
-tests/          Black-box integration tests (e2e_cli.rs)
-contrib/        Doc generators (gen-docs.py, gen-keybindings-doc.py) and check-rules.py
-docs/           User and contributor guides (see docs/README.md)
-fuzz/           Out-of-tree cargo-fuzz targets
+src/                       Host application and library modules (no inline test bodies)
+crates/devacp-mcp-worker/  Standalone static MCP worker crate & binary (no inline test bodies)
+tests/unit/                Unit tests linked from src/ and crates/*/src/ via #[path = "..."]
+tests/                     Black-box integration tests (e2e_cli.rs)
+contrib/                   Doc generators (gen-docs.py, gen-keybindings-doc.py) and check-rules.py
+docs/                      User and contributor guides (see docs/README.md)
+fuzz/                      Out-of-tree cargo-fuzz targets
+Makefile                   Builds host binaries + static musl devacp-mcp-worker
 ```
 
 Key security invariants enforced across the codebase (full checklist in [AGENTS.md](../AGENTS.md)):
 
-- `#![forbid(unsafe_code)]` in `src/lib.rs`, `src/main.rs`, `src/bin/devacp_provider_ollama.rs`, and `Cargo.toml`.
+- `#![forbid(unsafe_code)]` in `src/lib.rs`, `src/main.rs`, `src/bin/devacp_provider_ollama.rs`, `crates/devacp-mcp-worker/src/lib.rs`, `crates/devacp-mcp-worker/src/main.rs`, and `Cargo.toml`.
 - HTTP `/mcp` uses an ephemeral UUID v4 (`122`-bit entropy) Bearer token with constant-time comparison, `Origin` rejection (`403`), `Host` allowlist (`403`), and `4 MiB` body cap.
 
 ## Regenerating Docs
@@ -34,12 +36,13 @@ Matches `.github/workflows/ci.yml` and [AGENTS.md](../AGENTS.md):
 
 | Check | Command | Notes |
 | --- | --- | --- |
+| Build (with static worker) | `make build` / `make release` | Builds host binaries + static `musl` `devacp-mcp-worker` into `target/<profile>/` |
 | Rules & doc sync | `python3 contrib/check-rules.py` | SPDX, test layout, lints, theme/config/block/status-bar/preset/docs sync, generated blocks |
 | Formatting | `cargo fmt --all -- --check` | Must be clean |
-| Clippy | `cargo clippy --all-targets --locked -- -D warnings` | Zero warnings |
-| Unit + integration tests | `cargo test --locked` | Default features (`bundled-sqlite`, `provider-ollama`) |
-| System SQLite build | `cargo test --locked --no-default-features` | Requires `libsqlite3-dev` |
-| MSRV check | `cargo +1.96 check --locked --all-targets` | Minimum supported Rust `1.96` |
+| Clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Zero warnings |
+| Unit + integration tests | `cargo test --workspace --locked` | Default features (`bundled-sqlite`, `provider-ollama`) |
+| System SQLite build | `cargo test --workspace --locked --no-default-features` | Requires `libsqlite3-dev` |
+| MSRV check | `cargo +1.96 check --workspace --locked --all-targets` | Minimum supported Rust `1.96` |
 | Supply chain | `cargo deny --locked check` | Advisories, licenses, bans, sources (`deny.toml`) |
 | Coverage gate | `cargo llvm-cov report --summary-only --fail-under-lines 80` | CI ratchet floor (`80%` lines, incl. Podman E2E) |
 | Infra lint | `hadolint contrib/agents/Containerfile.*` / `actionlint` | Containerfiles & workflows |

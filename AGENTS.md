@@ -6,7 +6,7 @@ This document defines the mandatory architectural and engineering rules for the 
 
 ## 1. Code and Test Separation (`tests/`)
 
-- **Do not mix production source code and test implementations in `src/`.** Files inside `src/` must not contain test module bodies (`#[cfg(test)] mod tests { ... }`).
+- **Do not mix production source code and test implementations in `src/` or `crates/*/src/`.** Files inside `src/` and `crates/*/src/` must not contain test module bodies (`#[cfg(test)] mod tests { ... }`).
 - **Place all tests in the root `tests/` directory:**
   - **Unit tests** live in `tests/unit/<name>.rs` and are linked from the corresponding file in `src/` using the `#[path]` attribute:
     - for top-level modules `src/<module>.rs`:
@@ -28,7 +28,7 @@ This document defines the mandatory architectural and engineering rules for the 
 
 ## 2. `unsafe` Code Policy
 
-- **`#![forbid(unsafe_code)]` is enforced crate-wide by default** — configured in `src/lib.rs`, `src/main.rs`, `src/bin/devacp_provider_ollama.rs`, and under `[lints.rust]` in `Cargo.toml`.
+- **`#![forbid(unsafe_code)]` is enforced crate-wide by default** — configured in `src/lib.rs`, `src/main.rs`, `src/bin/devacp_provider_ollama.rs`, `crates/devacp-mcp-worker/src/lib.rs`, `crates/devacp-mcp-worker/src/main.rs`, and under `[workspace.lints.rust]` in `Cargo.toml`.
 - Introducing `unsafe` is permitted **only after prior discussion and explicit approval** from the project maintainer.
 - If `unsafe` is ever approved:
   - it must be strictly isolated in a dedicated minimal module with a clean, safe public API;
@@ -58,7 +58,7 @@ Core requirements for protecting the boundary between `devacp` and the agent:
 5. **Minimal ACP Privileges & Mandatory Worker Isolation:**
    - The client must not advertise host `fs` or `terminal` capabilities without explicit isolation and sandboxing.
    - `session/request_permission` requests must never be auto-approved in code — the user always makes the decision.
-   - Unattended read-only repo/git/skill MCP tools (`repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`, `skill`) are always proxied (fail-closed, no host fallback) over bounded NDJSON stdio into a `--network=none --read-only --read-only-tmpfs=false --cap-drop=ALL --security-opt=no-new-privileges --security-opt=proc-opts=subset=pid --security-opt=mask=/sys --pids-limit=64` Podman worker container mounting only the `devacp` binary (`:ro`), `/work:ro`, `/refs/<name>:ro`, `/skills:ro`, (for linked worktrees) the common `.git:ro` directory, and a bounded `/tmp` tmpfs — never `$HOME`, `~/.ssh`, `~/.gnupg`, or network access. In `edit` mode, `repo_edit` is proxied into a separate `--network=none --read-only --read-only-tmpfs=false --cap-drop=ALL --security-opt=no-new-privileges --security-opt=proc-opts=subset=pid --security-opt=mask=/sys --pids-limit=64` Podman edit-worker container (`--edit-worker`) mounting only the `devacp` binary (`:ro`) and `/work:rw`, with no `/tmp` tmpfs and `/work/.git` masked behind an empty read-only `tmpfs` (or `/dev/null:ro` for linked worktrees, rejecting symlinked `.git`), while approval prompts and git checkpoints remain on the host. When `mcp_isolate_image` is unset, `devacp` auto-builds and caches `localhost/devacp-mcp-worker:<hash>` with `git` using the shared container builder (`container_base_image` / `container_install_cmd` or `Containerfile.mcp-worker`).
+   - Unattended read-only repo/git/skill MCP tools (`repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`, `skill`) are always proxied (fail-closed, no host fallback) over bounded NDJSON stdio into a `--network=none --read-only --read-only-tmpfs=false --cap-drop=ALL --security-opt=no-new-privileges --security-opt=proc-opts=subset=pid --security-opt=mask=/sys --pids-limit=64` Podman worker container running the standalone static `devacp-mcp-worker` binary (`:ro` at `/usr/local/bin/devacp-mcp-worker`), mounting only `/work:ro`, `/refs/<name>:ro`, `/skills:ro`, (for linked worktrees) the common `.git:ro` directory, and a bounded `/tmp` tmpfs — never `$HOME`, `~/.ssh`, `~/.gnupg`, or network access. In `edit` mode, `repo_edit` is proxied into a separate `--network=none --read-only --read-only-tmpfs=false --cap-drop=ALL --security-opt=no-new-privileges --security-opt=proc-opts=subset=pid --security-opt=mask=/sys --pids-limit=64` Podman edit-worker container (`devacp-mcp-worker --edit-worker`) mounting only the `devacp-mcp-worker` binary (`:ro`) and `/work:rw`, with no `/tmp` tmpfs and `/work/.git` masked behind an empty read-only `tmpfs` (or `/dev/null:ro` for linked worktrees, rejecting symlinked `.git`), while approval prompts and git checkpoints remain on the host. When `mcp_isolate_image` is unset, `devacp` auto-builds and caches `localhost/devacp-mcp-worker:<hash>` from `docker.io/library/alpine:latest` with `git` (or a custom `Containerfile.mcp-worker`).
 6. **Clean `stdout` in `mcp-serve` Mode:**
    - In `mcp-serve`, `stdout` belongs exclusively to JSON-RPC 2.0 frames; all logging must go strictly to `stderr` or `--log-file`.
 
@@ -158,5 +158,5 @@ Core requirements for protecting the boundary between `devacp` and the agent:
   - Unit test exemptions live centrally in [`clippy.toml`](clippy.toml) (`allow-*-in-tests`), not copy-pasted across `tests/unit/*.rs`. Only integration test crates directly in `tests/*.rs` may carry a file-level `#![allow(...)]` for test-idiomatic lints.
   - Never weaken `Cargo.toml` lints, [`contrib/check-rules.py`](contrib/check-rules.py), or CI jobs, and never mark failing tests `#[ignore]` to bypass a failure.
 - **Pre-commit verification and honest commit messages:**
-  - Run `python3 contrib/check-rules.py`, `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked` before every commit.
+  - Run `python3 contrib/check-rules.py`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --locked` before every commit.
   - Commit messages must accurately reflect the actual diff — never claim to "migrate" or "eliminate" violations if the diff suppresses them.

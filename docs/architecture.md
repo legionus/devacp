@@ -65,20 +65,20 @@ The host `devacp` process is the sole trusted broker connecting four isolated ru
 
 ## 3. Isolated MCP Workers & Approval Pipeline
 
-### Read-Only Worker (`--worker`)
+### Read-Only Worker (`devacp-mcp-worker --worker`)
 
-All unattended read-only tools (`repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`, `skill`) are always proxied over bounded NDJSON stdio into a dedicated `devacp mcp-serve --worker` Podman container:
+All unattended read-only tools (`repo_inspect`, `repo_search`, `repo_symbols`, `repo_read`, `repo_git`, `skill`) are always proxied over bounded NDJSON stdio into a dedicated standalone static `devacp-mcp-worker --worker` Podman container:
 
 - **Hardening flags:** `--network=none --read-only --read-only-tmpfs=false --cap-drop=ALL --security-opt=no-new-privileges --security-opt=proc-opts=subset=pid --security-opt=mask=/sys --pids-limit=64` plus a bounded `/tmp:rw,noexec,nosuid,size=16m` tmpfs (used for temporary `GIT_INDEX_FILE` operations).
-- **Mounts:** only the host `devacp` binary (`:ro`), `/work:ro`, `/refs/<name>:ro`, `/skills:ro`, and (for linked worktrees) the common `.git:ro` directory — never `$HOME`, `~/.ssh`, `~/.gnupg`, or network access.
-- **Worker image:** minimal base images (`ubuntu:latest`, `fedora:latest`) do not ship `git`. When `mcp_isolate_image` is unset, `devacp` auto-builds and caches `localhost/devacp-mcp-worker:<hash>` with `git` using `container_base_image` / `container_install_cmd` (or a custom `<containerfiles_dir>/Containerfile.mcp-worker`). Startup verifies `git` readiness on `/work` before serving calls.
+- **Mounts:** only the standalone static `devacp-mcp-worker` binary (`:ro` at `/usr/local/bin/devacp-mcp-worker`), `/work:ro`, `/refs/<name>:ro`, `/skills:ro`, and (for linked worktrees) the common `.git:ro` directory — never `$HOME`, `~/.ssh`, `~/.gnupg`, or network access.
+- **Worker image:** when `mcp_isolate_image` is unset, `devacp` auto-builds and caches `localhost/devacp-mcp-worker:<hash>` from `docker.io/library/alpine:latest` with `apk add --no-cache git` (or a custom `<containerfiles_dir>/Containerfile.mcp-worker`). Because `devacp-mcp-worker` is built statically against `musl` without SQLite/TUI/HTTP dependencies, it runs cleanly on Alpine regardless of host `glibc` or system `libsqlite3.so`. Startup verifies `git` readiness on `/work` before serving calls.
 
-### Edit Worker (`--edit-worker`, `edit` mode)
+### Edit Worker (`devacp-mcp-worker --edit-worker`, `edit` mode)
 
-In `edit` mode, `repo_edit` runs in a **separate** Podman container (`devacp mcp-serve --edit-worker`) so read-only tools retain their kernel-level `:ro` mount:
+In `edit` mode, `repo_edit` runs in a **separate** Podman container (`devacp-mcp-worker --edit-worker`) so read-only tools retain their kernel-level `:ro` mount:
 
 - **Hardening flags:** identical to the read-only worker (`--network=none --read-only --read-only-tmpfs=false --cap-drop=ALL --security-opt=no-new-privileges --security-opt=proc-opts=subset=pid --security-opt=mask=/sys --pids-limit=64`), **without** a `/tmp` tmpfs or `HOME=/tmp` (atomic temp files are created directly inside `/work`).
-- **Mounts:** only the `devacp` binary (`:ro`) and `/work:rw`. `/work/.git` is masked behind an empty read-only `tmpfs` (or `/dev/null:ro` for linked worktrees), rejecting symlinked `.git`, so the edit worker can neither read nor modify repository metadata.
+- **Mounts:** only the `devacp-mcp-worker` binary (`:ro`) and `/work:rw`. `/work/.git` is masked behind an empty read-only `tmpfs` (or `/dev/null:ro` for linked worktrees), rejecting symlinked `.git`, so the edit worker can neither read nor modify repository metadata.
 
 ```text
   repo_edit call

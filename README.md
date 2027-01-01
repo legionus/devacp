@@ -46,7 +46,7 @@ See [docs/architecture.md](docs/architecture.md) for the full isolation model, p
 
 | Category | Requirement |
 | --- | --- |
-| Build | Rust 1.96+ (MSRV) |
+| Build | Rust 1.96+ (MSRV), GNU Make, `musl-tools` + `<arch>-unknown-linux-musl` target (for static `devacp-mcp-worker`) |
 | Required runtime | Podman (mandatory isolated MCP read-only and edit workers; default agent & sandbox runtime) |
 | Optional runtimes | QEMU + `virtiofsd` (Linux/FreeBSD VMs), OpenSSH (remote hosts & VM access), Ollama (local provider binary) |
 | System SQLite | `libsqlite3-dev` only when building with `--no-default-features` (bundled by default) |
@@ -55,22 +55,23 @@ See [docs/architecture.md](docs/architecture.md) for the full isolation model, p
 
 ### Prebuilt binaries
 
-Download a release archive from [GitHub Releases](https://github.com/legionus/devacp/releases) and place `devacp` (plus `devacp-provider-ollama` if using the native Ollama runtime) in a directory on `$PATH` (for example `~/.local/bin` or `/usr/local/bin`).
+Download a release archive from [GitHub Releases](https://github.com/legionus/devacp/releases), place `devacp` (plus `devacp-provider-ollama` if using the native Ollama runtime) in a directory on `$PATH` (for example `/usr/local/bin` or `~/.local/bin`), and place the static `devacp-mcp-worker` binary either next to `devacp`, in `/usr/libexec/devacp/`, or on `$PATH`.
 
-### From source (Cargo)
+### From source (Makefile / Cargo)
 
 ```bash
-# Install devacp and devacp-provider-ollama into ~/.cargo/bin
-cargo install --path . --locked
+# Build host binaries (devacp, devacp-provider-ollama) and static musl devacp-mcp-worker
+make release
 
-# Or build release binaries into target/release/
-cargo build --release --locked
+# Install into PREFIX (default /usr/local; supports DESTDIR and LIBEXECDIR)
+sudo make install
 
-# Minimal build without bundled SQLite or the Ollama provider (requires libsqlite3-dev)
+# Minimal host build without bundled SQLite or the Ollama provider (requires libsqlite3-dev)
+make worker-release
 cargo build --release --locked --no-default-features
 ```
 
-When using the native `ollama` runtime, keep `devacp-provider-ollama` on `$PATH` or in the same directory as `devacp`.
+`devacp` locates `devacp-mcp-worker` via `DEVACP_MCP_WORKER_BIN`, next to the `devacp` binary, under the configured `LIBEXECDIR/devacp`, `/usr/libexec/devacp`, `/usr/lib/devacp`, or `$PATH`. When using the native `ollama` runtime, keep `devacp-provider-ollama` on `$PATH` or in the same directory as `devacp`.
 
 ### Configuration (optional)
 

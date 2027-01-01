@@ -85,7 +85,7 @@ Details and transport rules live in [MCP Server & Tools](mcp.md).
 | `mcp_access` | `"readonly"` | `"readonly"` or `"edit"` |
 | `mcp_bind` | `"127.0.0.1:0"` | Listener address for HTTP MCP |
 | `mcp_advertise_url` | unset | Advertised HTTP MCP URL template (supports `{port}`) |
-| `mcp_isolate_image` | unset (auto-built) | Optional image (with `git`) for the MCP worker; when unset, `devacp` builds and caches `localhost/devacp-mcp-worker:<hash>` from `container_base_image`/`container_install_cmd` (or `<containerfiles_dir>/Containerfile.mcp-worker`) |
+| `mcp_isolate_image` | unset (auto-built) | Optional image (with `git`) for the MCP worker; when unset, `devacp` builds and caches `localhost/devacp-mcp-worker:<hash>` from `docker.io/library/alpine:latest` with `git` (or `<containerfiles_dir>/Containerfile.mcp-worker`) |
 | `mcp_max_search_matches` | `50` | Default max matches returned by `repo_search` |
 | `mcp_max_tree_entries` | `200` | Default max entries returned by `repo_inspect(op="tree")` |
 
